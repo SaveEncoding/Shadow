@@ -32,7 +32,14 @@
  */
 
 import { InlineKeyboard, type Bot, type Context } from 'grammy';
-import { captureSourcePost, applySourceEdit, extractPostItem, queueManualPost, unsupportedReason } from '../capturePost.js';
+import {
+	captureManualAlbum,
+	captureSourcePost,
+	applySourceEdit,
+	extractPostItem,
+	queueManualPost,
+	unsupportedReason,
+} from '../capturePost.js';
 import { computePublishAt, DEFAULT_DELAY_MINUTES, formatDelay, SECONDS_PER_MINUTE } from '../../core/schedule/timing.js';
 import { latestMessageId, isValidChannelUsername, normalizeUsername, publicSourceChannelId } from '../../core/schedule/publicFeed.js';
 import { fetchPublicFeed } from '../publicFeed.js';
@@ -47,6 +54,7 @@ import {
 	cancelPost,
 	deleteSourceRule,
 	findUserSessions,
+	findManualAlbum,
 	getLastPublished,
 	getPost,
 	getSourceRule,
@@ -447,7 +455,9 @@ export function postSchedulerFeature(
 		if (!post) return toast(ctx, 'پست پیدا نشد.');
 		if (!(await canManage(db, post.targetChannelId, ctx.from?.id))) return toast(ctx, 'دسترسی ندارید.');
 
-		await reschedulePost(db, post.id, computePublishAt(now, minutes), now);
+		if (!(await reschedulePost(db, post.id, computePublishAt(now, minutes), now))) {
+			return toastAlert(ctx, 'این پست در وضعیت قابل زمان‌بندی نیست. اگر نتیجهٔ انتشار نامعلوم است، کانال را بررسی کن.');
+		}
 		await toast(ctx, `برای ${formatDelay(minutes)} دیگر زمان‌بندی شد.`);
 		return openPost(ctx, post.id);
 	});
@@ -673,7 +683,24 @@ export function postSchedulerFeature(
 		const userId = ctx.from?.id;
 		if (!userId || ctx.chat?.type !== 'private') return next();
 
-		const { capture: session } = await loadSessions(ctx, userId, nowSeconds());
+		const now = nowSeconds();
+		const message = ctx.message;
+		const groupId = message?.media_group_id;
+		if (message && groupId) {
+			const existing = await findManualAlbum(db, userId, groupId);
+			if (existing) {
+				if (!(await canManage(db, existing.targetChannelId, userId))) {
+					await cancelPost(db, existing.id, now);
+					return;
+				}
+				const result = await captureManualAlbum(db, message, groupId, userId, null, now);
+				if (result.action === 'late-album-item') {
+					console.warn(`[postScheduler] forwarded album item arrived after queue item ${result.postId} stopped accepting media`);
+				}
+				return;
+			}
+		}
+		const { capture: session } = await loadSessions(ctx, userId, now);
 		if (!session) return next();
 
 		// دستورها جلسه را نمی‌شکنند: `/cancel` جلسه را می‌بندد و بقیه‌ی دستورها
@@ -788,11 +815,17 @@ export function postSchedulerFeature(
 			return openChannel(ctx, session.targetChannelId);
 		}
 
-		// حالت ۲: کپی دستی — خود پیام فورواردشده محتواست
-		const message = ctx.message;
+		// حالت ۲: فوروارد یک آلبوم، چند update جدا از هم دارد. پیش‌نمایش را کرون پس از پایان جمع‌آوری می‌فرستد.
 		if (!message) {
 			await clearCaptureSession(db, userId);
 			return ctx.reply('⛔️ پیامی برای کپی پیدا نشد.');
+		}
+		if (groupId) {
+			const result = await captureManualAlbum(db, message, groupId, userId, session, now);
+			if (result.action === 'collecting' && result.isNew) {
+				await ctx.reply('⏳ آلبوم در حال جمع‌آوری است. پیش‌نمایش بعد از جمع‌آوری می‌رسد.');
+			}
+			return;
 		}
 
 		const reason = unsupportedReason(message);
@@ -807,7 +840,6 @@ export function postSchedulerFeature(
 			return ctx.reply('⛔️ از این پیام محتوایی برای کپی پیدا نشد.');
 		}
 
-		const now = nowSeconds();
 		const queued = await queueManualPost(db, [item], {
 			targetChannelId: session.targetChannelId,
 			delayMinutes: session.delayMinutes,
@@ -839,6 +871,8 @@ export function postSchedulerFeature(
 				const outcome = await captureSourcePost(db, message, now);
 				if (outcome.action === 'unsupported') {
 					console.log(`[postScheduler] unsupported post from ${message.chat?.id}: ${outcome.reason}`);
+				} else if (outcome.action === 'late-album-item') {
+					console.warn(`[postScheduler] album item arrived after queue item ${outcome.postId} stopped accepting media`);
 				} else if (outcome.action === 'queued') {
 					// پیش‌نمایش برای سازنده‌ی قانون (چت خصوصی خودش)
 					await notifyQueued(schedulerApi(ctx), db, outcome.postId, now);
