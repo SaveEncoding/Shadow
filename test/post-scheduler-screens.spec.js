@@ -20,6 +20,8 @@ import {
 	statusLabel,
 } from '../src/telegram/ui/schedulerScreens.js';
 import { DELAY_PRESETS } from '../src/core/schedule/timing.js';
+import { publicSourceChannelId } from '../src/core/schedule/publicFeed.js';
+import { xSourceChannelId } from '../src/core/sources/x.js';
 
 const NOW = 1_800_000_000;
 const TARGET = -1001234567890;
@@ -276,15 +278,45 @@ describe('queue and post detail', () => {
 	});
 
 	it('explains an unfetchable-media failure instead of blaming permissions', () => {
-		const base = failedNotificationText({ ...post(), lastError: 'Forbidden: bot is not a member' }, 'کانال من');
+		const base = failedNotificationText({ ...post(), lastError: 'Forbidden: bot is not a member' }, 'کانال من', {
+			at: NOW,
+			errorCode: 403,
+		});
 		expect(base).toContain('ادمین است');
 
 		const unfetchable = failedNotificationText(
 			{ ...post(), lastError: 'Bad Request: failed to send message #4 with the error message "WEBPAGE_CURL_FAILED"' },
 			'کانال من',
+			{ at: NOW, errorCode: 400 },
 		);
 		expect(unfetchable).toContain('نتوانست یکی از آیتم‌ها را خودش دریافت کند');
 		expect(unfetchable).not.toContain('ادمین است');
+	});
+
+	it('links public Telegram webhook posts and handles plain message IDs from web text posts', () => {
+		const render = (overrides) => failedNotificationText(post(overrides), 'کانال من', { at: NOW });
+		expect(render({})).toContain('https://t.me/source_chan/1');
+		expect(render({ sourceChannelId: publicSourceChannelId('source_chan') })).toContain('https://t.me/source_chan/1');
+	});
+
+	it.each([
+		{ sourceChannelId: 0 },
+		{ sourceUsername: null },
+		{ sourceUsername: 'source_chan/invite?secret=synthetic' },
+		{ sourceChannelId: xSourceChannelId('source_chan') },
+		{ items: [] },
+	])('shows a fallback when a public origin cannot be reconstructed (%o)', (overrides) => {
+		const text = failedNotificationText(post({ lastError: 'unknown error with private context', ...overrides }), 'کانال من', { at: NOW });
+		expect(text).toContain('لینک عمومی ثبت نشده است.');
+		expect(text).not.toContain('href=');
+		expect(text).not.toContain('private context');
+	});
+
+	it('labels a stuck post timestamp as detection time, not the unknown failure time', () => {
+		const text = failedNotificationText(post(), 'کانال من', { at: NOW, kind: 'stuck' });
+		expect(text).toContain('زمان تشخیص توقف');
+		expect(text).not.toContain('زمان خطا');
+		expect(text).toContain('UTC');
 	});
 
 	it('shows a warning line when the published post was not complete', () => {

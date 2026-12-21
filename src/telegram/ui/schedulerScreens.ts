@@ -8,6 +8,8 @@
 import { InlineKeyboard } from 'grammy';
 import { escapeHtml } from '../services/telegramService.js';
 import type { PostItem, QueuePost, SourceRule } from '../../core/schedule/types.js';
+import { isValidChannelUsername, publicSourceChannelId } from '../../core/schedule/publicFeed.js';
+import { xSourceChannelId } from '../../core/sources/x.js';
 import { isUnfetchableUrlError } from '../services/postPublisher.js';
 import { DELAY_PRESETS, formatDelay, formatRemaining, formatTehran, previewSnippet, toPersianDigits } from '../../core/schedule/timing.js';
 
@@ -41,11 +43,11 @@ export function statusLabel(status: string): string {
 }
 
 /** خلاصه‌ی محتوای یک پست در یک خط */
-export function describeItems(items: PostItem[]): string {
+export function describeItems(items: PostItem[], includeSnippet = true): string {
 	if (items.length === 0) return 'بدون محتوا';
 	if (items.length === 1) {
 		const item = items[0]!;
-		const snippet = previewSnippet(item.text, 40);
+		const snippet = includeSnippet ? previewSnippet(item.text, 40) : null;
 		return snippet ? `${kindLabel(item.kind)} — «${escapeHtml(snippet)}»` : kindLabel(item.kind);
 	}
 	const kinds = new Set(items.map((i) => kindLabel(i.kind)));
@@ -444,26 +446,63 @@ export function publishedNotificationText(post: QueuePost, channelTitle: string,
 	return lines.join('\n');
 }
 
-export function failedNotificationText(post: QueuePost, channelTitle: string, hint: string | null = null): string {
+// Build a public post link from queue metadata, never from a media URL or caption.
+function publicOriginLink(post: QueuePost): string | null {
+	const username = post.sourceUsername?.replace(/^@/, '');
+	const item = post.items[0];
+	if (!username || !isValidChannelUsername(username) || !item || !Number.isSafeInteger(item.sourceMessageId)) return null;
+
+	let messageId = item.sourceMessageId;
+	if (post.sourceChannelId > -1_000_000_000_000) {
+		// Web media stores the real message ID * 1000 + index; web text stores the ID directly.
+		// Do not mistake manual posts or hashed X IDs for a public Telegram post.
+		if (post.sourceChannelId !== publicSourceChannelId(username) || post.sourceChannelId === xSourceChannelId(username)) return null;
+		if (item.kind !== 'text') messageId = Math.floor(messageId / 1000);
+	}
+
+	return messageId > 0 ? `https://t.me/${username}/${messageId}` : null;
+}
+
+// Only emit fixed diagnostic labels. Raw API errors can contain URLs, credentials or user data.
+function publishFailureLabel(error: string | null, code: number | null, kind: 'publish' | 'unsupported' | 'stuck'): string {
+	if (kind === 'unsupported') return 'محتوای پست قابل ارسال نیست.';
+	if (kind === 'stuck') return 'انتشار نیمه‌تمام ماند؛ وضعیت کانال مقصد را بررسی کن.';
+	const mediaCode = error?.match(/\bWEBPAGE_(?:CURL_FAILED|MEDIA_EMPTY|NOT_FOUND|URL_INVALID)\b/i)?.[0];
+	if (mediaCode) return mediaCode.toUpperCase();
+	if (isUnfetchableUrlError(error)) return 'failed to get HTTP URL content';
+	if (code === 403 || /bot is not a member|not enough rights|chat write forbidden/i.test(error ?? '')) return 'تلگرام اجازهٔ ارسال نداد.';
+	if (code === 429) return 'تلگرام موقتاً ارسال را محدود کرد (429).';
+	if (code !== null && code >= 500 && code < 600) return 'خطای موقت سرور تلگرام.';
+	return 'جزئیات امنی برای نمایش ثبت نشده است.';
+}
+
+export function failedNotificationText(
+	post: QueuePost,
+	channelTitle: string,
+	failure: { at: number; kind?: 'publish' | 'unsupported' | 'stuck'; errorCode?: number | null; mediaHint?: string | null },
+): string {
+	const kind = failure.kind ?? 'publish';
+	const code = failure.errorCode ?? null;
+	const origin = publicOriginLink(post);
+	const time = new Date(failure.at * 1000).toISOString().slice(0, 19).replace('T', ' ');
+	const hint =
+		failure.mediaHint ??
+		(isUnfetchableUrlError(post.lastError)
+			? 'تلگرام نتوانست یکی از آیتم‌ها را خودش دریافت کند؛ ممکن است لینک از سرورهای تلگرام در دسترس نباشد.'
+			: code === 403
+				? 'مطمئن شو بات در کانال مقصد ادمین است و اجازه‌ی ارسال دارد.'
+				: null);
 	return [
 		'⚠️ <b>انتشار ناموفق بود</b>',
 		'',
-		describeItems(post.items),
+		describeItems(post.items, false),
 		`مقصد: <b>${escapeHtml(channelTitle)}</b>`,
-		post.lastError ? `خطا: <code>${escapeHtml(post.lastError.slice(0, 200))}</code>` : '',
-		'',
-		// راهنمایی باید با خطا جور باشد: برای «تلگرام نتوانست دریافت کند» گفتنِ
-		// «بات را ادمین کن» گمراه‌کننده است و وقتِ ادمین را می‌گیرد. اگر فراخوان
-		// توضیحِ دقیق‌تری دارد (چند آیتم لینک‌محور، کدام هاست، خطای اسپول) همان
-		// را نشان می‌دهیم.
-		hint !== null
-			? `<i>${escapeHtml(hint)}</i>`
-			: isUnfetchableUrlError(post.lastError)
-				? '<i>تلگرام نتوانست یکی از آیتم‌ها را خودش دریافت کند؛ معمولاً یعنی منبع فقط لینک دارد (بدون file_id) و آن لینک از سرورهای تلگرام در دسترس نیست. اگر پست آلبوم بود، آیتم‌های سالم در تلاشِ دوم منتشر می‌شوند.</i>'
-				: '<i>مطمئن شو بات در کانال مقصد ادمین است و اجازه‌ی ارسال دارد.</i>',
-	]
-		.filter(Boolean)
-		.join('\n');
+		`شناسهٔ صف: <code>${post.id}</code>`,
+		`${kind === 'stuck' ? 'زمان تشخیص توقف' : 'زمان خطا'}: <code>${time} UTC</code>`,
+		`پست مبدأ: ${origin ? `<a href="${origin}">باز کردن پست اصلی</a>` : 'لینک عمومی ثبت نشده است.'}`,
+		`خطا: <code>${publishFailureLabel(post.lastError, code, kind)}</code>`,
+		...(hint ? [`<i>${escapeHtml(hint)}</i>`] : []),
+	].join('\n');
 }
 
 export function cancellingKeyboard(): InlineKeyboard {
