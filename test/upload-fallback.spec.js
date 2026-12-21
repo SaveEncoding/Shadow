@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import { env } from 'cloudflare:test';
 import { InputFile } from 'grammy';
 import { publishOne } from '../src/telegram/publishQueue.js';
-import { appendItem, createQueuedPost, finalizePost, listReadyPosts } from '../src/telegram/db/postQueue.js';
+import { appendItem, createQueuedPost, finalizePost, listReadyPosts, reschedulePost } from '../src/telegram/db/postQueue.js';
 import { downloadTrustedMedia, parseTrustedMediaUrl, isTrustedMediaHost } from '../src/telegram/services/mediaDownload.js';
 import { CHANNELS_TABLE, createScheduleTables, resetScheduleTables } from './helpers/scheduleSchema.js';
 import { publicSourceChannelId } from '../src/core/schedule/publicFeed.js';
@@ -239,6 +239,15 @@ describe('upload fallback in publishOne', () => {
 		expect(fetchImpl).toHaveBeenCalledTimes(1);
 	});
 
+	it('does not send a surviving file_id by itself when another item cannot be downloaded', async () => {
+		const id = await queueAlbum([{ fileId: 'existing-file-id' }, { url: URL2 }]);
+		const api = new UploadApi();
+		const fetchImpl = vi.fn(async () => respond('no', { status: 403 }));
+		expect(await publishOne(api, env.my_database, id, NOW + 10, { fetchImpl })).toEqual({ ok: false, status: 'failed' });
+		expect(api.calls.filter((c) => c.args[0] === TARGET).map((c) => c.method)).toEqual(['sendMediaGroup']);
+		expect(api.notices().at(-1)).toContain('آیتم ۲');
+	});
+
 	it('reports the failing item and HTTP status, without links, and sends nothing partial', async () => {
 		const id = await queueAlbum([{ url: URL1 }, { url: URL2 }]);
 		const api = new UploadApi();
@@ -268,8 +277,10 @@ describe('upload fallback in publishOne', () => {
 		expect(await publishOne(api, env.my_database, id, NOW + 10, { fetchImpl })).toEqual({ ok: false, status: 'failed' });
 		expect(api.groupCalls()).toHaveLength(2);
 		expect(api.notices().at(-1)).toContain('معلوم نیست پست به کانال رسیده');
-		// the cron tick no longer picks the post up, so nothing is sent twice
+		// Cron and stale manual buttons cannot schedule or resend an ambiguous delivery.
 		expect(await listReadyPosts(env.my_database, NOW + 100_000, 10)).not.toContain(id);
+		expect(await reschedulePost(env.my_database, id, NOW + 100, NOW + 100)).toBe(false);
+		expect((await publishOne(api, env.my_database, id, NOW + 100, { fetchImpl })).status).toBe('skipped');
 		expect(api.groupCalls()).toHaveLength(2);
 	});
 
@@ -280,8 +291,9 @@ describe('upload fallback in publishOne', () => {
 			throw Object.assign(new Error('Internal Server Error'), { error_code: 500 });
 		};
 		const fetchImpl = vi.fn();
-		expect((await publishOne(api, env.my_database, id, NOW + 10, { fetchImpl })).status).toBe('retry-scheduled');
+		expect((await publishOne(api, env.my_database, id, NOW + 10, { fetchImpl })).status).toBe('failed');
 		expect(fetchImpl).not.toHaveBeenCalled();
+		expect(await listReadyPosts(env.my_database, NOW + 100_000, 10)).not.toContain(id);
 	});
 
 	it('does not download links from untrusted hosts', async () => {

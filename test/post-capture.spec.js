@@ -8,7 +8,16 @@ import {
 	queueManualPost,
 	unsupportedReason,
 } from '../src/telegram/capturePost.js';
-import { getPost, getSourceRule, saveSourceRule, setRuleEnabled } from '../src/telegram/db/postQueue.js';
+import {
+	claimForPublish,
+	finalizePost,
+	getPost,
+	getSourceRule,
+	listReadyPosts,
+	markPublished,
+	saveSourceRule,
+	setRuleEnabled,
+} from '../src/telegram/db/postQueue.js';
 import { createScheduleTables, resetScheduleTables } from './helpers/scheduleSchema.js';
 
 const NOW = 1_800_000_000;
@@ -173,6 +182,54 @@ describe('captureSourcePost', () => {
 		expect(post.status).toBe('collecting');
 		expect(post.items.map((i) => i.fileId)).toEqual(['a', 'b']);
 		expect(post.finalizeAt).toBe(NOW + 2 + 20); // مهلت پایان جمع‌آوری
+	});
+
+	const groupedPhoto = (id, other = {}) =>
+		channelPost({
+			media_group_id: 'parallel-group',
+			message_id: id,
+			text: undefined,
+			photo: [{ file_id: `file-${id}`, width: 1, height: 1 }],
+			...other,
+		});
+
+	it('collects concurrent, out-of-order updates into one queue row and ignores duplicates', async () => {
+		await addRule();
+		const db = env.my_database;
+		const [a, b, c] = await Promise.all([
+			captureSourcePost(db, groupedPhoto(53), NOW + 3),
+			captureSourcePost(db, groupedPhoto(51, { caption: 'album caption' }), NOW + 1),
+			captureSourcePost(db, groupedPhoto(52), NOW + 2),
+		]);
+		expect([a.postId, b.postId, c.postId]).toEqual([a.postId, a.postId, a.postId]);
+		expect((await db.prepare('SELECT COUNT(*) AS count FROM post_queue').first()).count).toBe(1);
+		expect(await captureSourcePost(db, groupedPhoto(52), NOW + 10)).toEqual({ action: 'duplicate' });
+		const queued = await getPost(db, a.postId);
+		expect(queued.items.map((item) => [item.sourceMessageId, item.text])).toEqual([
+			[51, 'album caption'],
+			[52, null],
+			[53, null],
+		]);
+		expect(queued.finalizeAt).toBe(NOW + 23);
+	});
+
+	it('rechecks the collect deadline and does not split late arrivals into another post', async () => {
+		await addRule();
+		const db = env.my_database;
+		const { postId } = await captureSourcePost(db, groupedPhoto(51), NOW);
+		expect(await listReadyPosts(db, NOW + 20, 10)).toEqual([postId]);
+		expect(await captureSourcePost(db, groupedPhoto(52), NOW + 20)).toMatchObject({ postId });
+		expect(await finalizePost(db, postId, NOW + 100, NOW + 20, true)).toBe(false);
+		expect(await finalizePost(db, postId, NOW + 100, NOW + 40, true)).toBe(true);
+		expect(await captureSourcePost(db, groupedPhoto(53), NOW + 99)).toMatchObject({ action: 'collecting', postId });
+		expect(await claimForPublish(db, postId, NOW + 100)).toBe(false);
+		expect(await claimForPublish(db, postId, NOW + 119)).toBe(false);
+		expect(await finalizePost(db, postId, NOW + 100, NOW + 119, true)).toBe(true);
+		expect(await claimForPublish(db, postId, NOW + 119)).toBe(true);
+		await markPublished(db, postId, 900, NOW + 119);
+		expect(await captureSourcePost(db, groupedPhoto(54), NOW + 120)).toEqual({ action: 'late-album-item', postId });
+		expect(await captureSourcePost(db, groupedPhoto(51), NOW + 121)).toEqual({ action: 'duplicate' });
+		expect(await listReadyPosts(db, NOW + 1000, 10)).toEqual([]);
 	});
 
 	it('skips unsupported content without queueing anything', async () => {

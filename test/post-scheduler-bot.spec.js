@@ -3,7 +3,16 @@ import { env } from 'cloudflare:test';
 import { createBot, executionCtxStorage } from '../src/telegram/bot.js';
 import { postSchedulerFeature } from '../src/telegram/features/postScheduler.js';
 import { channelSuffixFeature } from '../src/telegram/features/channelSuffix.js';
-import { getPost, getSourceRule, markFailed, saveSourceRule } from '../src/telegram/db/postQueue.js';
+import { publishDuePosts } from '../src/telegram/publishQueue.js';
+import { ALBUM_GRACE_SECONDS } from '../src/core/schedule/timing.js';
+import {
+	findCaptureSession,
+	getPost,
+	getSourceRule,
+	markFailed,
+	saveSourceRule,
+	startCaptureSession,
+} from '../src/telegram/db/postQueue.js';
 import { CHANNEL_ADMINS_TABLE, CHANNELS_TABLE, createScheduleTables, resetScheduleTables } from './helpers/scheduleSchema.js';
 import { getPollSource, listRulesForTarget } from '../src/telegram/db/postQueue.js';
 import { publicSourceChannelId } from '../src/core/schedule/publicFeed.js';
@@ -42,6 +51,8 @@ function fakeResult(method, payload) {
 	switch (method) {
 		case 'getMe':
 			return BOT_INFO;
+		case 'sendMediaGroup':
+			return payload.media.map((_, index) => ({ message_id: 60 + index, date: 0, chat: { id: payload.chat_id } }));
 		case 'getChatMember':
 			return { status: memberStatus, user: BOT_INFO, can_post_messages: true };
 		case 'sendMessage':
@@ -697,6 +708,86 @@ describe('public channel (bot is not a member)', () => {
 });
 
 describe('manual copy', () => {
+	function forwardedPhoto(messageId, group, caption, options = {}) {
+		const update = forwardedUpdate({ messageId });
+		delete update.message.text;
+		Object.assign(update.message, {
+			media_group_id: group,
+			photo: [{ file_id: `photo-${messageId}`, width: 1, height: 1 }],
+			caption,
+			caption_entities: caption ? [{ type: 'bold', offset: 0, length: caption.length }] : undefined,
+			...options,
+		});
+		return update;
+	}
+
+	it('collects a manually forwarded album across concurrent private updates, previews it, and publishes one ordered group', async () => {
+		const bot = await setupBot();
+		const now = Math.floor(Date.now() / 1000);
+		await startCaptureSession(env.my_database, {
+			userId: USER.id,
+			targetChannelId: TARGET,
+			mode: 'manual',
+			delayMinutes: 17,
+			expiresAt: now + 900,
+		});
+		await Promise.all([
+			dispatch(bot, forwardedPhoto(103, 'forwarded-group')),
+			dispatch(bot, forwardedPhoto(101, 'forwarded-group', 'album caption')),
+			dispatch(bot, forwardedPhoto(102, 'forwarded-group')),
+		]);
+		const db = env.my_database;
+		const posts = (await db.prepare('SELECT id FROM post_queue').all()).results;
+		expect(posts).toHaveLength(1);
+		const id = posts[0].id;
+		const draft = await getPost(db, id);
+		expect(draft.status).toBe('collecting');
+		expect(draft.items.map((item) => item.fileId)).toEqual(['photo-101', 'photo-102', 'photo-103']);
+		expect(await findCaptureSession(db, USER.id, now)).toBeNull();
+		expect(allTexts().filter((text) => text.includes('آلبوم در حال جمع'))).toHaveLength(1);
+		expect(draft.previewMessageId).toBeNull();
+		await dispatch(bot, callbackUpdate(`ps:pub:${id}`));
+		expect(lastCall('sendMediaGroup')).toBeUndefined();
+		expect((await getPost(db, id)).status).toBe('collecting');
+
+		// A duplicate and unrelated group do not reset the deadline or create another post.
+		await dispatch(bot, forwardedPhoto(102, 'forwarded-group'));
+		await dispatch(bot, forwardedPhoto(104, 'unrelated-group'));
+		expect((await db.prepare('SELECT id FROM post_queue').all()).results).toHaveLength(1);
+		expect((await getPost(db, id)).finalizeAt).toBe(draft.finalizeAt);
+
+		const beforeGrace = await publishDuePosts(env, { api: bot.api, now: draft.finalizeAt - 1 });
+		expect(beforeGrace.finalized).toBe(0);
+		expect((await getPost(db, id)).previewMessageId).toBeNull();
+		await publishDuePosts(env, { api: bot.api, now: draft.finalizeAt });
+		const queued = await getPost(db, id);
+		expect(queued).toMatchObject({ status: 'scheduled', publishAt: draft.createdAt + 17 * 60, previewMessageId: 50 });
+		expect(allTexts().at(-1)).toContain('آلبوم ۳ آیتمی');
+		expect(lastCall('sendMediaGroup')).toBeUndefined();
+
+		await publishDuePosts(env, { api: bot.api, now: queued.publishAt });
+		const sends = calls.filter((c) => c.payload?.chat_id === TARGET && c.method.startsWith('send'));
+		expect(sends.map((c) => c.method)).toEqual(['sendMediaGroup']);
+		expect(sends[0].payload.media).toEqual([
+			{ type: 'photo', media: 'photo-101', caption: 'album caption', caption_entities: [{ type: 'bold', offset: 0, length: 13 }] },
+			{ type: 'photo', media: 'photo-102' },
+			{ type: 'photo', media: 'photo-103' },
+		]);
+		expect((await getPost(db, id)).status).toBe('published');
+	});
+
+	it('does not send one delivered member of a manually forwarded album as an individual photo', async () => {
+		const bot = await setupBot();
+		await dispatch(bot, callbackUpdate(`ps:man:${TARGET}`));
+		await dispatch(bot, forwardedPhoto(202, 'only-one-member'));
+		const row = await env.my_database.prepare('SELECT id, created_at, publish_at FROM post_queue').first();
+		await publishDuePosts(env, { api: bot.api, now: row.created_at + ALBUM_GRACE_SECONDS });
+		await publishDuePosts(env, { api: bot.api, now: row.publish_at });
+		expect((await getPost(env.my_database, row.id)).status).toBe('failed');
+		expect(calls.filter((c) => c.payload?.chat_id === TARGET && ['sendPhoto', 'sendMediaGroup'].includes(c.method))).toHaveLength(0);
+		expect(allTexts().at(-1)).toContain('از آلبوم فقط یک آیتم دریافت شد');
+	});
+
 	it('queues a forwarded post into the target channel', async () => {
 		const bot = await setupBot();
 		await dispatch(bot, callbackUpdate(`ps:man:${TARGET}`));

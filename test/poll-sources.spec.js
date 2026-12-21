@@ -12,7 +12,7 @@ import {
 import { publicSourceChannelId } from '../src/core/schedule/publicFeed.js';
 import { publishDuePosts } from '../src/telegram/publishQueue.js';
 import { CHANNELS_TABLE, createScheduleTables, resetScheduleTables } from './helpers/scheduleSchema.js';
-import { feedPage } from './helpers/feedFixture.js';
+import { feedPage, groupedMedia } from './helpers/feedFixture.js';
 
 /**
  * تست پولر «کانال بدون عضویت بات»:
@@ -224,6 +224,20 @@ describe('pollOneSource', () => {
 		const again = await pollOneSource({ db: env.my_database, api, now: NOW + 60, fetchImpl: fakeFetch }, source);
 		expect(again.queued).toBe(0);
 		expect(await listPendingPosts(env.my_database, TARGET)).toHaveLength(1);
+	});
+
+	it('notifies the admin and queues nothing when a grouped public post is missing one file', async () => {
+		await addPublicRule();
+		await setCursor(20);
+		const extraHtml = groupedMedia([{ kind: 'photo', url: 'https://cdn.example/b.jpg' }, { kind: 'video' }]);
+		feedPosts = [{ channel: USERNAME, id: 21, html: 'caption', extraHtml }];
+		const [source] = await activeSources();
+		const outcome = await pollOneSource({ db: env.my_database, api, now: NOW, fetchImpl: fakeFetch }, source);
+		expect(outcome).toMatchObject({ queued: 0, skipped: 1, error: null });
+		expect(await listPendingPosts(env.my_database, TARGET)).toHaveLength(0);
+		expect(api.calls.map(({ method }) => method)).toEqual(['sendMessage']);
+		expect(api.adminSends()[0].args[1]).toContain('هیچ بخشی از آن در کانال مقصد منتشر نشد');
+		expect((await getPollSource(env.my_database, source.ruleId)).cursorMessageId).toBe(21);
 	});
 
 	it('takes a photo, spools a durable file_id and deletes the temporary message', async () => {
