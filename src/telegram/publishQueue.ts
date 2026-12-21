@@ -56,7 +56,10 @@ import {
 	buildPublishPlan,
 	isUnfetchableUrlError,
 	type PublisherApi,
+	type PublishResult,
+	type UnfetchableFallback,
 } from './services/postPublisher.js';
+import { buildUploadPlan, describeDownloadFailures, type DownloadFailure } from './services/uploadFallback.js';
 import { failedNotificationText, postDetailKeyboard, publishedNotificationText, queuedNotificationText } from './ui/schedulerScreens.js';
 
 /** کلاینتی که برای انتشار و اعلان لازم است (تزریق‌پذیر برای تست) */
@@ -133,7 +136,13 @@ export function mediaFetchHint(post: QueuePost, error: string | null, spoolError
  * انتشار یک پست مشخص (هم برای کرون، هم برای دکمه‌ی «انتشار الان»).
  * قفل گرفتن داخل همین تابع است، پس فراخوانی دوباره بی‌خطر است.
  */
-export async function publishOne(api: SchedulerApi, db: D1Database, postId: number, now: number): Promise<{ ok: boolean; status: string }> {
+export async function publishOne(
+	api: SchedulerApi,
+	db: D1Database,
+	postId: number,
+	now: number,
+	options: { fetchImpl?: typeof fetch } = {},
+): Promise<{ ok: boolean; status: string }> {
 	const claimed = await claimForPublish(db, postId, now);
 	if (!claimed) return { ok: false, status: 'skipped' };
 
@@ -166,12 +175,45 @@ export async function publishOne(api: SchedulerApi, db: D1Database, postId: numb
 		return { ok: false, status: 'failed' };
 	}
 
-	const result = await executePublishPlan(api, plan);
+	// اگر تلگرام قطعاً نتوانست لینک رسانه را بگیرد (و چیزی ارسال نشده)، یک بار فایل را
+	// خودمان از میزبانِ مجاز دانلود و آپلود می‌کنیم.
+	let downloadFailures: DownloadFailure[] = [];
+	const uploadFallback: UnfetchableFallback = async (failedPlan) => {
+		const outcome = await buildUploadPlan(failedPlan, { fetchImpl: options.fetchImpl });
+		if (outcome.kind === 'download-failed') {
+			downloadFailures = outcome.failures;
+			// فقط شماره و دلیل؛ هرگز لینک رسانه
+			console.warn(
+				`[publishQueue] upload fallback for post ${postId} could not download:`,
+				outcome.failures.map((f) => `#${f.position} ${f.reason}${f.status !== null ? ` ${f.status}` : ''}`).join(', '),
+			);
+			return null;
+		}
+		if (outcome.kind !== 'ready') return null;
+
+		const uploaded = await executePublishPlan(api, outcome.plan);
+		const base: PublishResult = uploaded;
+		if (uploaded.ok) {
+			console.log(`[publishQueue] post ${postId} published by uploading ${outcome.uploaded} item(s) directly`);
+			return { ...base, note: 'تلگرام نتوانست لینک رسانه را بگیرد؛ شدو فایل را دانلود و مستقیم ارسال کرد.' };
+		}
+		// خطای شبکه یا ۵xx بعد از آپلود: معلوم نیست پیام رفته یا نه، پس تکرار خودکار نداریم
+		const uncertain = uploaded.uncertain === true || uploaded.errorCode === null || uploaded.errorCode >= 500;
+		return { ...base, uncertain };
+	};
+
+	const result = await executePublishPlan(api, plan, uploadFallback);
 
 	if (result.ok) {
 		await markPublished(db, postId, result.messageId, now);
 		const link = channelPostLink(channel?.username ?? null, result.messageId);
-		await upsertPreview(api, db, post, publishedNotificationText({ ...post, publishedAt: now }, title, link, result.note), null, now);
+		const note =
+			downloadFailures.length > 0
+				? [result.note, `دانلود مستقیم ناموفق بود (${describeDownloadFailures(downloadFailures, toPersianDigits)})`]
+						.filter(Boolean)
+						.join(' ')
+				: result.note;
+		await upsertPreview(api, db, post, publishedNotificationText({ ...post, publishedAt: now }, title, link, note), null, now);
 		return { ok: true, status: 'published' };
 	}
 
@@ -179,7 +221,7 @@ export async function publishOne(api: SchedulerApi, db: D1Database, postId: numb
 	const at = Math.floor(Date.now() / 1000);
 	// خطای موقت (شبکه/۵۰۰/۴۲۹) → تلاش مجدد؛ خطای دائمی → توقف و اطلاع به ادمین
 	const attempts = post.attempts + 1;
-	const retryable = result.errorCode === null || result.errorCode === 429 || (result.errorCode ?? 0) >= 500;
+	const retryable = !result.uncertain && (result.errorCode === null || result.errorCode === 429 || (result.errorCode ?? 0) >= 500);
 	const canRetry = retryable && attempts < MAX_PUBLISH_ATTEMPTS;
 
 	await markFailed(db, postId, result.error ?? 'خطای نامشخص', now, canRetry ? now + retryDelaySeconds(attempts) : null, attempts);
@@ -192,7 +234,16 @@ export async function publishOne(api: SchedulerApi, db: D1Database, postId: numb
 			failedNotificationText({ ...post, lastError: result.error }, failureTitle, {
 				at,
 				errorCode: result.errorCode,
-				mediaHint: mediaFetchHint(post, result.error, spool.error),
+				mediaHint:
+					[
+						mediaFetchHint(post, result.error, spool.error),
+						downloadFailures.length > 0
+							? `دانلود مستقیم هم ناموفق بود: ${describeDownloadFailures(downloadFailures, toPersianDigits)}.`
+							: null,
+						result.uncertain ? 'معلوم نیست پست به کانال رسیده یا نه؛ کانال را بررسی کن. خودکار دوباره ارسال نمی‌شود.' : null,
+					]
+						.filter(Boolean)
+						.join(' ') || null,
 			}),
 			null,
 			now,
@@ -406,7 +457,7 @@ export async function publishDuePosts(
 
 	for (const id of publishable) {
 		try {
-			const result = await publishOne(api, db, id, now);
+			const result = await publishOne(api, db, id, now, { fetchImpl: options.fetchImpl });
 			if (result.status === 'published') published++;
 			if (result.status === 'failed') failed++;
 		} catch (err) {

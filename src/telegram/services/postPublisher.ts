@@ -61,6 +61,12 @@ export interface PublishResult {
 	 * (مثلاً یک آیتمِ آلبوم حذف شده). `null` یعنی همه چیز کامل بوده.
 	 */
 	note: string | null;
+	/**
+	 * `true` وقتی معلوم نیست پیام به کانال رسیده یا نه (خطای شبکه/۵xx بعد از ارسالِ
+	 * آپلود، یا آلبومی که فقط بخشی از قدم‌هایش رفته). چنین پستی خودکار دوباره
+	 * فرستاده نمی‌شود تا تکراری منتشر نشود.
+	 */
+	uncertain?: boolean;
 }
 
 const SINGLE_MEDIA_METHOD: Record<string, SendMethod> = {
@@ -350,7 +356,13 @@ export function describeTelegramError(err: unknown): { message: string; code: nu
  * اجرای نقشه روی کلاینت. خطاها گرفته و به شکل ساختاری برگردانده می‌شوند
  * تا حلقه‌ی کرون هرگز با یک پست خراب متوقف نشود.
  */
-export async function executePublishPlan(api: PublisherApi, plan: PublishPlan): Promise<PublishResult> {
+/**
+ * مسیر جایگزین وقتی تلگرام قطعاً (HTTP 400) نتوانسته لینکِ رسانه را بگیرد و چیزی
+ * ارسال نشده است. `null` یعنی جایگزینی در کار نیست و روالِ قبلی ادامه پیدا می‌کند.
+ */
+export type UnfetchableFallback = (plan: PublishPlan) => Promise<PublishResult | null>;
+
+export async function executePublishPlan(api: PublisherApi, plan: PublishPlan, fallback?: UnfetchableFallback): Promise<PublishResult> {
 	if (plan.method === 'unsupported') {
 		return { ok: false, messageId: null, error: plan.reason, errorCode: null, note: null };
 	}
@@ -362,7 +374,19 @@ export async function executePublishPlan(api: PublisherApi, plan: PublishPlan): 
 		for (const step of plan.steps) {
 			const result = await executePlanOnce(api, step);
 			if (!result.ok) {
-				return { ok: false, messageId: firstId, error: result.error, errorCode: result.errorCode, note: result.note };
+				if (firstId === null && fallback && result.errorCode === 400 && isUnfetchableUrlError(result.error)) {
+					const alt = await fallback(plan);
+					if (alt) return alt;
+				}
+				// بخشی از پست رفته؛ تکرارِ خودکار پیام اول را تکراری می‌کند
+				return {
+					ok: false,
+					messageId: firstId,
+					error: result.error,
+					errorCode: result.errorCode,
+					note: result.note,
+					uncertain: firstId !== null,
+				};
 			}
 			if (firstId === null) firstId = result.messageId;
 		}
@@ -374,6 +398,11 @@ export async function executePublishPlan(api: PublisherApi, plan: PublishPlan): 
 	// تلگرام نتوانسته یکی از آیتم‌ها را بگیرد ⇒ همان آلبوم بدون آن آیتم.
 	// فقط یک بار: اگر باز هم شکست خورد، خطا به همان شکل قبل برمی‌گردد تا پست
 	// طبق روال «غیرقابل تلاش مجدد» ثبت شود و ادمین خبر دار شود.
+	if (!result.ok && fallback && result.errorCode === 400 && isUnfetchableUrlError(result.error)) {
+		const alt = await fallback(plan);
+		if (alt) return alt;
+	}
+
 	if (!result.ok && isUnfetchableUrlError(result.error)) {
 		const shorter = albumWithoutFailingItem(plan, result.error);
 		if (shorter) {
