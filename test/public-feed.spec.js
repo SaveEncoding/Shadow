@@ -8,7 +8,7 @@ import {
 	publicSourceChannelId,
 } from '../src/core/schedule/publicFeed.js';
 import { FEED_FETCH_TIMEOUT_MS, fetchPublicFeed, publicFeedUrl } from '../src/telegram/publicFeed.js';
-import { EMPTY_PAGE, feedPage } from './helpers/feedFixture.js';
+import { EMPTY_PAGE, feedPage, groupedMedia } from './helpers/feedFixture.js';
 
 const CHANNEL = 'shadow_news';
 
@@ -61,6 +61,26 @@ describe('parsePublicFeed', () => {
 	it('extracts a direct video url (not the thumbnail)', () => {
 		const posts = parsePublicFeed(page(), CHANNEL);
 		expect(posts[3].media).toEqual([{ kind: 'video', url: 'https://cdn.example/v.mp4' }]);
+	});
+
+	it('keeps each grouped web member and original photo/video order, even if two items have the same URL', () => {
+		const media = [
+			{ kind: 'video', url: 'https://cdn.example/a.mp4' },
+			{ kind: 'photo', url: 'https://cdn.example/b.jpg' },
+			{ kind: 'photo', url: 'https://cdn.example/b.jpg' },
+			{ kind: 'video', url: 'https://cdn.example/c.mp4' },
+		];
+		const [post] = parsePublicFeed(
+			feedPage([{ channel: CHANNEL, id: 110, html: 'A <b>caption</b>', extraHtml: groupedMedia(media) }]),
+			CHANNEL,
+		);
+		expect(post).toMatchObject({ media, text: 'A caption', entities: [{ type: 'bold', offset: 2, length: 7 }], unsupported: null });
+	});
+
+	it('flags a known web album if one item has no downloadable media', () => {
+		const extraHtml = groupedMedia([{ kind: 'photo', url: 'https://cdn.example/b.jpg' }, { kind: 'video' }]);
+		const [post] = parsePublicFeed(feedPage([{ channel: CHANNEL, id: 110, html: 'caption', extraHtml }]), CHANNEL);
+		expect(post).toMatchObject({ media: [], incompleteAlbum: true });
 	});
 
 	it('flags content the web preview cannot give us', () => {

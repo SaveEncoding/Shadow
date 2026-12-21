@@ -17,7 +17,9 @@ import {
 	appendItem,
 	createQueuedPost,
 	finalizePost,
-	findCollectingPost,
+	appendSourceAlbumItem,
+	appendManualAlbumItem,
+	type CaptureSession,
 	findItemBySourceMessage,
 	markMessageSeen,
 	updateItemContent,
@@ -165,9 +167,29 @@ export function extractPostItem(message: TelegramPostMessage): PostItem | null {
 	return null;
 }
 
+/** وجود آیتم ناشناخته در آلبوم ثبت می‌شود تا بقیه اشتباهی به‌تنهایی ارسال نشوند. */
+function albumItem(message: TelegramPostMessage, item: PostItem | null): PostItem {
+	return (
+		item ?? { sourceMessageId: Number(message.message_id), kind: 'unsupported', fileId: null, text: null, entities: null, extra: null }
+	);
+}
+
+export function captureManualAlbum(
+	db: D1Database,
+	message: TelegramPostMessage,
+	mediaGroupId: string,
+	userId: number,
+	session: CaptureSession | null,
+	now: number,
+) {
+	const item = unsupportedReason(message) ? null : extractPostItem(message);
+	return appendManualAlbumItem(db, userId, mediaGroupId, albumItem(message, item), now, now + ALBUM_GRACE_SECONDS, session);
+}
+
 export type CaptureOutcome =
 	| { action: 'no-rule' }
 	| { action: 'duplicate' }
+	| { action: 'late-album-item'; postId: number }
 	| { action: 'unsupported'; reason: string }
 	| { action: 'collecting'; postId: number; rule: SourceRule }
 	| { action: 'queued'; postId: number; publishAt: number; rule: SourceRule; isNew: boolean };
@@ -186,51 +208,35 @@ export async function captureSourcePost(db: D1Database, message: TelegramPostMes
 	if (!rule || !rule.enabled) return { action: 'no-rule' };
 
 	const unsupported = unsupportedReason(message);
-	if (unsupported) return { action: 'unsupported', reason: unsupported };
-
-	const item = extractPostItem(message);
-	if (!item) return { action: 'unsupported', reason: 'نوع ناشناخته' };
-
-	// تکرار وبهوک: همین پیام قبلاً ثبت شده است
-	if (!(await markMessageSeen(db, sourceChannelId, Number(message.message_id), now))) {
-		return { action: 'duplicate' };
-	}
-
-	const mediaGroupId = message.media_group_id ?? null;
-
-	let postId: number | null = null;
-	let isNew = false;
-
+	const item = unsupported ? null : extractPostItem(message);
+	const mediaGroupId = message.media_group_id;
 	if (mediaGroupId) {
-		postId = await findCollectingPost(db, sourceChannelId, mediaGroupId);
+		const result = await appendSourceAlbumItem(db, rule, mediaGroupId, albumItem(message, item), now, now + ALBUM_GRACE_SECONDS);
+		if (result.action === 'duplicate') return { action: 'duplicate' };
+		if (result.action === 'late-album-item') return { action: result.action, postId: result.postId };
+		return { action: 'collecting', postId: result.postId, rule };
 	}
-	if (!postId) {
-		postId = await createQueuedPost(db, {
-			sourceChannelId,
-			sourceTitle: rule.sourceTitle,
-			sourceUsername: rule.sourceUsername,
-			targetChannelId: rule.targetChannelId,
-			mediaGroupId,
-			// پیش‌نمایش به همان چتی می‌رود که قانون از آن ساخته شده (اگر ثبت شده باشد)
-			createdBy: rule.notifyChatId ?? rule.addedBy,
-			now,
-		});
-		isNew = true;
-	}
+	if (!item) return { action: 'unsupported', reason: unsupported ?? 'نوع ناشناخته' };
 
-	const appended = await appendItem(db, postId, item, now, mediaGroupId ? now + ALBUM_GRACE_SECONDS : now);
-	if (!appended) return { action: 'duplicate' };
+	// تکرار وبهوک برای پست تک‌آیتمی
+	if (!(await markMessageSeen(db, sourceChannelId, Number(message.message_id), now))) return { action: 'duplicate' };
 
-	if (mediaGroupId) {
-		// منتظر می‌مانیم تا بقیه‌ی آیتم‌های آلبوم برسند؛ کرون نهایی‌اش می‌کند.
-		return { action: 'collecting', postId, rule };
-	}
+	const postId = await createQueuedPost(db, {
+		sourceChannelId,
+		sourceTitle: rule.sourceTitle,
+		sourceUsername: rule.sourceUsername,
+		targetChannelId: rule.targetChannelId,
+		mediaGroupId: null,
+		createdBy: rule.notifyChatId ?? rule.addedBy,
+		now,
+	});
+	if (!(await appendItem(db, postId, item, now))) return { action: 'duplicate' };
 
 	const publishAt = computePublishAt(now, rule.delayMinutes);
 	const finalized = await finalizePost(db, postId, publishAt, now);
 	if (!finalized) return { action: 'duplicate' };
 
-	return { action: 'queued', postId, publishAt, rule, isNew };
+	return { action: 'queued', postId, publishAt, rule, isNew: true };
 }
 
 export type EditOutcome =

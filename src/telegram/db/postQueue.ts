@@ -5,7 +5,16 @@
  * تا مقایسه‌ها در SQL ساده و بدون وابستگی به فرمت متن باشد.
  */
 
-import type { EditSession, ItemKind, PostItem, QueuePost, QueueStatus, SourceRule } from '../../core/schedule/types.js';
+import { computePublishAt } from '../../core/schedule/timing.js';
+import {
+	UNCERTAIN_PUBLISH_ERROR,
+	type EditSession,
+	type ItemKind,
+	type PostItem,
+	type QueuePost,
+	type QueueStatus,
+	type SourceRule,
+} from '../../core/schedule/types.js';
 
 interface PostRow {
 	id: number;
@@ -558,6 +567,162 @@ export async function createQueuedPost(
 	return Number(result.meta?.last_row_id ?? 0);
 }
 
+// حتی پس از انتشار، شناسهٔ یک گروه به اولین ردیفش اشاره می‌کند.
+const ALBUM_QUEUE = 'SELECT id FROM post_queue WHERE source_channel_id = ? AND media_group_id = ? ORDER BY id LIMIT 1';
+
+type AlbumAppendOutcome =
+	| { action: 'collecting'; postId: number; isNew: boolean }
+	| { action: 'duplicate' | 'late-album-item'; postId: number }
+	| { action: 'not-capturing' };
+
+/** ایجاد (اگر مجاز باشد) و ثبت یک آیتم در یک تراکنش. */
+async function appendAlbumItem(
+	db: D1Database,
+	source: number,
+	mediaGroupId: string,
+	item: PostItem,
+	now: number,
+	finalizeAt: number,
+	initialize: D1PreparedStatement[],
+): Promise<AlbumAppendOutcome> {
+	const accepting = "attempts = 0 AND status IN ('collecting', 'scheduled')";
+	const group = ALBUM_QUEUE;
+	const results = await db.batch<{ queue_id: number; duplicate?: number }>([
+		...initialize,
+		db
+			.prepare(
+				`UPDATE post_queue SET status = 'collecting', updated_at = MAX(updated_at, ?), finalize_at = MAX(COALESCE(finalize_at, 0), ?)
+			 WHERE id = (${group}) AND ${accepting}
+			 AND NOT EXISTS (SELECT 1 FROM post_queue_items WHERE queue_id = post_queue.id AND source_message_id = ?)`,
+			)
+			.bind(now, finalizeAt, source, mediaGroupId, item.sourceMessageId),
+		db
+			.prepare(
+				`INSERT OR IGNORE INTO post_queue_items (queue_id, source_message_id, kind, file_id, text, entities, extra)
+			 SELECT id, ?, ?, ?, ?, ?, ? FROM post_queue WHERE id = (${group}) AND ${accepting}
+			 RETURNING queue_id`,
+			)
+			.bind(
+				item.sourceMessageId,
+				item.kind,
+				item.fileId,
+				item.text,
+				item.entities ? JSON.stringify(item.entities) : null,
+				item.extra ? JSON.stringify(item.extra) : null,
+				source,
+				mediaGroupId,
+			),
+		db
+			.prepare(
+				`SELECT q.id AS queue_id, EXISTS(SELECT 1 FROM post_queue_items WHERE queue_id = q.id AND source_message_id = ?) AS duplicate
+			 FROM post_queue q WHERE q.id = (${group})`,
+			)
+			.bind(item.sourceMessageId, source, mediaGroupId),
+	]);
+	const insert = results[results.length - 2]?.results?.[0];
+	if (insert)
+		return { action: 'collecting', postId: insert.queue_id, isNew: initialize.length > 0 && Number(results[0]?.meta?.changes ?? 0) > 0 };
+	const current = results[results.length - 1]?.results?.[0];
+	if (!current) return { action: 'not-capturing' };
+	return { action: current.duplicate ? 'duplicate' : 'late-album-item', postId: current.queue_id };
+}
+
+export async function appendSourceAlbumItem(
+	db: D1Database,
+	rule: SourceRule,
+	mediaGroupId: string,
+	item: PostItem,
+	now: number,
+	finalizeAt: number,
+): Promise<Exclude<AlbumAppendOutcome, { action: 'not-capturing' }>> {
+	const source = rule.sourceChannelId;
+	const result = await appendAlbumItem(db, source, mediaGroupId, item, now, finalizeAt, [
+		db
+			.prepare(
+				`INSERT INTO post_queue
+			 (source_channel_id, source_title, source_username, target_channel_id, media_group_id, status, publish_at, finalize_at, created_at, updated_at, created_by)
+			 SELECT ?, ?, ?, ?, ?, 'collecting', 0, ?, ?, ?, ? WHERE NOT EXISTS (${ALBUM_QUEUE})`,
+			)
+			.bind(
+				source,
+				rule.sourceTitle,
+				rule.sourceUsername,
+				rule.targetChannelId,
+				mediaGroupId,
+				finalizeAt,
+				now,
+				now,
+				rule.notifyChatId ?? rule.addedBy,
+				source,
+				mediaGroupId,
+			),
+	]);
+	if (result.action === 'not-capturing') throw new Error('Could not find stored source album');
+	return result;
+}
+
+/** media_group_id فقط در همان چت یکتاست؛ شناسهٔ چت خصوصی را به کلید اضافه می‌کنیم. */
+function manualAlbumKey(userId: number, mediaGroupId: string): string {
+	return `${userId}:${mediaGroupId}`;
+}
+
+export async function findManualAlbum(
+	db: D1Database,
+	userId: number,
+	mediaGroupId: string,
+): Promise<{ id: number; targetChannelId: number } | null> {
+	const row = await db
+		.prepare(`SELECT id, target_channel_id FROM post_queue WHERE id = (${ALBUM_QUEUE})`)
+		.bind(0, manualAlbumKey(userId, mediaGroupId))
+		.first<{ id: number; target_channel_id: number }>();
+	return row ? { id: row.id, targetChannelId: row.target_channel_id } : null;
+}
+
+/** فقط اولین آلبوم یک جلسهٔ معتبرِ کپی دستی را مصرف می‌کند؛ بقیهٔ آیتم‌ها به همان ردیف می‌رسند. */
+export async function appendManualAlbumItem(
+	db: D1Database,
+	userId: number,
+	mediaGroupId: string,
+	item: PostItem,
+	now: number,
+	finalizeAt: number,
+	session: CaptureSession | null,
+): Promise<AlbumAppendOutcome> {
+	const key = manualAlbumKey(userId, mediaGroupId);
+	const activeSession =
+		"user_id = ? AND mode = 'manual' AND target_channel_id = ? AND expires_at = ? AND delay_minutes = ? AND expires_at > ?";
+	const initialize = session
+		? [
+				db
+					.prepare(
+						`INSERT INTO post_queue
+			 (source_channel_id, target_channel_id, media_group_id, status, publish_at, finalize_at, created_at, updated_at, created_by)
+			 SELECT 0, target_channel_id, ?, 'collecting', ?, ?, ?, ?, user_id FROM post_capture_sessions
+			 WHERE ${activeSession} AND NOT EXISTS (${ALBUM_QUEUE})`,
+					)
+					.bind(
+						key,
+						computePublishAt(now, session.delayMinutes),
+						finalizeAt,
+						now,
+						now,
+						userId,
+						session.targetChannelId,
+						session.expiresAt,
+						session.delayMinutes,
+						now,
+						0,
+						key,
+					),
+				// changes() به INSERT بلافاصله قبل اشاره می‌کند. ادامهٔ گروه قبلی جلسهٔ تازه را نمی‌بندد.
+				db
+					.prepare(`DELETE FROM post_capture_sessions WHERE ${activeSession} AND changes() = 1`)
+					.bind(userId, session.targetChannelId, session.expiresAt, session.delayMinutes, now),
+			]
+		: [];
+	return appendAlbumItem(db, 0, key, item, now, finalizeAt, initialize);
+}
+
 /** پست در حال جمع‌آوری برای همین آلبوم (اگر وجود دارد) */
 export async function findCollectingPost(db: D1Database, sourceChannelId: number, mediaGroupId: string): Promise<number | null> {
 	const row = await db
@@ -612,7 +777,7 @@ export async function appendItem(
  * پایان جمع‌آوری و تعیین زمان انتشار.
  * پست خالی (بدون آیتم) حذف می‌شود تا صف زامبی نداشته باشیم.
  */
-export async function finalizePost(db: D1Database, queueId: number, publishAt: number, now: number): Promise<boolean> {
+export async function finalizePost(db: D1Database, queueId: number, publishAt: number, now: number, requireDue = false): Promise<boolean> {
 	// مسیر عادی یک statement است: وجود آیتم‌ها با EXISTS داخل همان UPDATE بررسی
 	// می‌شود (قبلاً یک COUNT و بعد یک UPDATE بود). فقط در حالت «پست بدون آیتم»
 	// یک DELETE دوم لازم است تا صف زامبی نداشته باشیم.
@@ -621,9 +786,10 @@ export async function finalizePost(db: D1Database, queueId: number, publishAt: n
 			`UPDATE post_queue
 			 SET status = 'scheduled', publish_at = ?, finalize_at = NULL, updated_at = ?
 			 WHERE id = ? AND status = 'collecting'
+			   AND (? = 0 OR finalize_at <= ?)
 			   AND EXISTS (SELECT 1 FROM post_queue_items WHERE queue_id = ?)`,
 		)
-		.bind(publishAt, now, queueId, queueId)
+		.bind(publishAt, now, queueId, requireDue ? 1 : 0, now, queueId)
 		.run();
 	if (Number(result.meta?.changes ?? 0) > 0) return true;
 
@@ -656,11 +822,11 @@ function readyStatements(db: D1Database, now: number, limit: number): D1Prepared
 		db
 			.prepare(
 				`SELECT id, publish_at FROM post_queue
-				 WHERE status = 'scheduled' AND publish_at <= ?
+				 WHERE status = 'scheduled' AND publish_at <= ? AND (finalize_at IS NULL OR finalize_at <= ?)
 				 ORDER BY publish_at ASC
 				 LIMIT ?`,
 			)
-			.bind(now, limit),
+			.bind(now, now, limit),
 		db
 			.prepare(
 				`SELECT id, publish_at FROM post_queue
@@ -806,9 +972,8 @@ export async function getPost(db: D1Database, id: number): Promise<QueuePost | n
 /**
  * قفل انتشار: تنها یک فراخواننده برنده می‌شود.
  *
- * هر دو حالت در یک `UPDATE` اتمیک هستند (`scheduled` و آلبومی که هنوز
- * `collecting` است)؛ قبلاً دو UPDATE پشت‌سرهم بود که هم یک رفت‌وبرگشت
- * اضافه داشت و هم برنده‌شدن را به ترتیب اجرا گره می‌زد.
+ * وضعیت و مهلت جمع‌آوری آلبوم در همان `UPDATE` بررسی می‌شوند؛
+ * تا ورود آیتم‌ها تمام نشده یا اگر تحویل قبلی نامعلوم است، اجازهٔ ارسال نمی‌دهیم.
  *
  * چرا `failed` هم قابل گرفتن است؟ چون تنها راهِ کاربر برای نجاتِ یک پستِ
  * شکست‌خورده دکمه‌ی «انتشار الان» است (کرون فقط `scheduled`/`collecting` را
@@ -826,9 +991,11 @@ export async function claimForPublish(db: D1Database, id: number, now: number): 
 			    SET status = 'publishing',
 			        updated_at = ?,
 			        attempts = CASE WHEN status = 'failed' THEN 0 ELSE attempts END
-			  WHERE id = ? AND status IN ('scheduled', 'collecting', 'failed')`,
+			  WHERE id = ? AND status IN ('scheduled', 'collecting', 'failed')
+			    AND (media_group_id IS NULL OR (status <> 'collecting' AND (finalize_at IS NULL OR finalize_at <= ?)))
+			    AND last_error IS NOT ?`,
 		)
-		.bind(now, id)
+		.bind(now, id, now, UNCERTAIN_PUBLISH_ERROR)
 		.run();
 	return Number(result.meta?.changes ?? 0) > 0;
 }
@@ -881,14 +1048,16 @@ export async function cancelPost(db: D1Database, id: number, now: number): Promi
 		.run();
 }
 
-export async function reschedulePost(db: D1Database, id: number, publishAt: number, now: number): Promise<void> {
-	await db
+export async function reschedulePost(db: D1Database, id: number, publishAt: number, now: number): Promise<boolean> {
+	const result = await db
 		.prepare(
 			`UPDATE post_queue SET publish_at = ?, status = 'scheduled', finalize_at = NULL, updated_at = ?
-			 WHERE id = ? AND status IN ('collecting', 'scheduled', 'failed')`,
+			 WHERE id = ? AND status IN ('collecting', 'scheduled', 'failed')
+			   AND (media_group_id IS NULL OR status <> 'collecting') AND last_error IS NOT ?`,
 		)
-		.bind(publishAt, now, id)
+		.bind(publishAt, now, id, UNCERTAIN_PUBLISH_ERROR)
 		.run();
+	return Number(result.meta?.changes ?? 0) > 0;
 }
 
 export async function setPreviewMessage(db: D1Database, id: number, chatId: number, messageId: number): Promise<void> {

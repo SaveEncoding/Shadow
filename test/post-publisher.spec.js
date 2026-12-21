@@ -136,6 +136,11 @@ describe('buildPublishPlan', () => {
 		expect(buildPublishPlan(post([mediaItem('photo', null)]), TARGET).method).toBe('unsupported');
 	});
 
+	it('rejects an incomplete known album and a group with an unsupported item', () => {
+		expect(buildPublishPlan(post([mediaItem('photo', 'a')], { mediaGroupId: 'group1' }), TARGET).method).toBe('unsupported');
+		expect(buildPublishPlan(post([mediaItem('photo', 'a'), mediaItem('unsupported', null)]), TARGET).method).toBe('unsupported');
+	});
+
 	it('rejects albums with more than 10 items (Telegram limit)', () => {
 		const items = Array.from({ length: 11 }, (_, i) => ({ ...mediaItem('photo', `f${i}`), sourceMessageId: i }));
 		expect(buildPublishPlan(post(items), TARGET).method).toBe('unsupported');
@@ -235,60 +240,26 @@ describe('executePublishPlan', () => {
 		expect(result.error).toContain('not a member');
 	});
 
-	it('retries the album without the item Telegram could not fetch', async () => {
-		// رگرسیونِ واقعی: یک آلبوم ۴ عکسی که آیتم چهارمش فقط URL داشت و تلگرام
-		// نتوانست آن را بگیرد ⇒ `WEBPAGE_CURL_FAILED` و کل آلبوم رد شد.
-		const { api, calls } = stubApi((method, args) => {
-			if (method !== 'sendMediaGroup') return { message_id: 1 };
-			if (args[1].length === 4) {
-				const err = new Error('Bad Request: failed to send message #4 with the error message "WEBPAGE_CURL_FAILED"');
-				err.error_code = 400;
-				throw err;
-			}
-			return args[1].map((_, index) => ({ message_id: 900 + index }));
-		});
-
-		const items = [
-			mediaItem('photo', 'file-1', 'کپشن آلبوم'),
-			{ ...mediaItem('photo', 'file-2'), sourceMessageId: 2 },
-			{ ...mediaItem('photo', 'file-3'), sourceMessageId: 3 },
-			{ ...mediaItem('photo', null, null, {}), sourceMessageId: 4, extra: { sourceUrl: 'https://cdn.example/4.jpg' } },
-		];
-
-		const result = await executePublishPlan(api, buildPublishPlan(post(items), TARGET));
-
-		expect(result.ok).toBe(true);
-		// ادمین باید بداند آلبوم کامل نبوده است
-		expect(result.note).toContain('۱ آیتم از آلبوم منتشر نشد');
-		expect(calls).toHaveLength(2);
-		expect(calls[1].method).toBe('sendMediaGroup');
-		expect(calls[1].args[1]).toHaveLength(3);
-		// کپشن روی آیتم اولِ آلبوم کوتاه‌شده حفظ می‌شود
-		expect(calls[1].args[1][0]).toMatchObject({ media: 'file-1', caption: 'کپشن آلبوم' });
-		expect(calls[1].args[1].map((entry) => entry.media)).not.toContain('https://cdn.example/4.jpg');
+	it('never retries a smaller album or a single photo when a URL fails', async () => {
+		for (const count of [2, 4]) {
+			const { api, calls } = stubApi(() => {
+				throw Object.assign(new Error('Bad Request: failed to send message #2 with WEBPAGE_CURL_FAILED'), { error_code: 400 });
+			});
+			const items = Array.from({ length: count }, (_, i) => ({ ...mediaItem('photo', `f${i}`), sourceMessageId: i + 1 }));
+			items[1] = { ...items[1], fileId: null, extra: { sourceUrl: 'https://cdn.example/2.jpg' } };
+			const result = await executePublishPlan(api, buildPublishPlan(post(items), TARGET), async () => null);
+			expect(result).toMatchObject({ ok: false, errorCode: 400 });
+			expect(calls).toHaveLength(1);
+			expect(calls[0].method).toBe('sendMediaGroup');
+			expect(calls[0].args[1]).toHaveLength(count);
+		}
 	});
 
-	it('falls back to a single media send when only one item survives', async () => {
-		const { api, calls } = stubApi((method, args) => {
-			if (method === 'sendMediaGroup') {
-				const err = new Error('Bad Request: failed to send message #2 with the error message "WEBPAGE_CURL_FAILED"');
-				err.error_code = 400;
-				throw err;
-			}
-			return { message_id: 77 };
-		});
-
-		const items = [
-			mediaItem('photo', 'file-1', 'کپشن'),
-			{ ...mediaItem('photo', null), sourceMessageId: 2, extra: { sourceUrl: 'https://cdn.example/2.jpg' } },
-		];
-		const result = await executePublishPlan(api, buildPublishPlan(post(items), TARGET));
-
-		expect(result.ok).toBe(true);
-		expect(result.messageId).toBe(77);
-		expect(calls[1].method).toBe('sendPhoto');
-		expect(calls[1].args[1]).toBe('file-1');
-		expect(calls[1].args[2]).toMatchObject({ caption: 'کپشن' });
+	it('treats a short success response as uncertain rather than a complete album', async () => {
+		const { api, calls } = stubApi(() => [{ message_id: 90 }]);
+		const plan = buildPublishPlan(post([mediaItem('photo', 'a'), mediaItem('photo', 'b')]), TARGET);
+		expect(await executePublishPlan(api, plan)).toMatchObject({ ok: false, uncertain: true });
+		expect(calls).toHaveLength(1);
 	});
 
 	it('does not retry errors that are not about fetching a URL', async () => {
@@ -324,11 +295,8 @@ describe('executePublishPlan', () => {
 
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('WEBPAGE_CURL_FAILED');
-		// آیتم نام‌برده حذف می‌شود و بقیه یک بار دیگر امتحان می‌شوند؛ وقتی آن‌ها هم
-		// URL باشند و باز شکست بخورند، خطا به همان شکل قبل برمی‌گردد.
 		expect(calls[0].args[1]).toHaveLength(2);
-		expect(calls[1].method).toBe('sendPhoto');
-		expect(calls).toHaveLength(2);
+		expect(calls).toHaveLength(1);
 	});
 
 	it('reports unsupported plans without touching the network', async () => {

@@ -31,6 +31,8 @@ export interface FeedPost {
 	media: FeedMedia[];
 	/** اگر محتوا از نوعی است که در وب قابل خواندن نیست: دلیل فارسی، وگرنه null */
 	unsupported: string | null;
+	/** یک گروهِ قابل تشخیص که پیش‌نمایش همهٔ فایل‌هایش را نمی‌دهد. */
+	incompleteAlbum?: true;
 }
 
 /** علامت‌های محتوایی که پیش‌نمایش وب قابل استفاده‌ای از آن‌ها نمی‌دهد */
@@ -77,6 +79,47 @@ export function extractElementInner(html: string, contentStart: number, tagName 
 function backgroundUrl(tag: string): string | null {
 	const match = tag.match(/background-image\s*:\s*url\(\s*['"]?([^'")\s]+)['"]?\s*\)/i);
 	return match ? unescapeUrl(match[1]!) : null;
+}
+
+function mediaSrc(tag: string, allowDataSrc: boolean): string | null {
+	const match = tag.match(allowDataSrc ? /\s(?:src|data-src)\s*=\s*(?:"([^"]+)"|'([^']+)')/i : /\ssrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+	const raw = match?.[1] ?? match?.[2];
+	return raw ? unescapeUrl(raw) : null;
+}
+
+/** در پیش‌نمایش وب هر آیتم آلبوم wrapper خودش را دارد؛ URL یکسان دو آیتم را یکی نمی‌کند. */
+function parseGroupedMedia(block: string): FeedMedia[] | null | 'incomplete' {
+	const wrap = [...block.matchAll(/<div\b[^>]*>/gi)].find((tag) => classTokens(tag[0]).includes('tgme_widget_message_grouped_wrap'));
+	if (!wrap) return null;
+	const inner = extractElementInner(block, wrap.index! + wrap[0].length);
+	const members = [...inner.matchAll(/<(a|div)\b[^>]*>/gi)].filter((tag) => classTokens(tag[0]).includes('grouped_media_wrap'));
+	if (members.length < 2 || members.length > MAX_FEED_MEDIA) return 'incomplete';
+
+	const media: FeedMedia[] = [];
+	for (const [index, member] of members.entries()) {
+		const classes = classTokens(member[0]);
+		const start = member.index! + member[0].length;
+		const body = extractElementInner(inner.slice(0, members[index + 1]?.index ?? inner.length), start, member[1]!.toLowerCase());
+		if (classes.includes('tgme_widget_message_photo_wrap')) {
+			const innerPhoto = [...body.matchAll(/<(?:a|div|i)\b[^>]*>/gi)].find((tag) =>
+				classTokens(tag[0]).includes('tgme_widget_message_photo'),
+			);
+			const url = backgroundUrl(member[0]) ?? (innerPhoto ? backgroundUrl(innerPhoto[0]) : null);
+			if (!url) return 'incomplete';
+			media.push({ kind: 'photo', url });
+		} else if (classes.includes('tgme_widget_message_video_player')) {
+			const video = /<video\b[^>]*>/i.exec(body);
+			if (!video) return 'incomplete';
+			const videoBody = extractElementInner(body, video.index + video[0].length, 'video');
+			const sources = [...videoBody.matchAll(/<source\b[^>]*>/gi)];
+			const url = mediaSrc(video[0], true) ?? sources.map((tag) => mediaSrc(tag[0], false)).find((src) => src !== null);
+			if (!url) return 'incomplete';
+			media.push({ kind: 'video', url });
+		} else {
+			return 'incomplete';
+		}
+	}
+	return media;
 }
 
 /**
@@ -126,6 +169,12 @@ function parsePostBlock(block: string, messageId: number): FeedPost {
 		entities = parsed.entities;
 		break;
 	}
+
+	const grouped = parseGroupedMedia(block);
+	if (grouped === 'incomplete') {
+		return { messageId, text, entities, media: [], unsupported: 'پیش‌نمایش عمومی همهٔ آیتم‌های آلبوم را ندارد.', incompleteAlbum: true };
+	}
+	if (grouped) return { messageId, text, entities, media: grouped, unsupported: null };
 
 	// ── رسانه‌ها ──
 	const media: FeedMedia[] = [];

@@ -41,5 +41,18 @@ ${blocks}
 </section></div></body></html>`;
 }
 
+export function groupedMedia(members) {
+	return `<div class="tgme_widget_message_grouped_wrap js-message_grouped_wrap"><div class="tgme_widget_message_grouped_layer">${members
+		.map((item) => {
+			if (item.kind === 'photo') {
+				const style = item.url ? ` style="background-image:url('${item.url}')"` : '';
+				return `<a class="tgme_widget_message_photo_wrap grouped_media_wrap"><div class="tgme_widget_message_photo grouped_media"${style}></div></a>`;
+			}
+			const video = item.url ? `<video><source src="${item.url}"></video>` : '';
+			return `<a class="tgme_widget_message_video_player grouped_media_wrap"><div class="tgme_widget_message_video_wrap">${video}</div></a>`;
+		})
+		.join('')}</div></div>`;
+}
+
 /** صفحه‌ای که کانال خصوصی است / وجود ندارد */
 export const EMPTY_PAGE = `<!DOCTYPE html><html><body><div class="tgme_page"><div class="tgme_page_title">Telegram: Contact @nope</div></div></body></html>`;

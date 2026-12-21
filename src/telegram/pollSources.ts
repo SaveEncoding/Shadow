@@ -62,7 +62,7 @@ export function shouldPoll(row: PollSourceRow, now: number): boolean {
  * برداشتن پست‌های تازه‌ی یک منبع عمومی و ریختنشان در صف.
  */
 export async function pollOneSource(deps: PollDeps, row: PollSourceRow & { rule: SourceRule }): Promise<PollOutcome> {
-	const { db, now } = deps;
+	const { db, api, now } = deps;
 	const outcome: PollOutcome = { ruleId: row.ruleId, username: row.username, queued: 0, skipped: 0, error: null };
 
 	const feed = await fetchPublicFeed(row.username, { fetchImpl: deps.fetchImpl });
@@ -91,6 +91,20 @@ export async function pollOneSource(deps: PollDeps, row: PollSourceRow & { rule:
 	for (const post of batch) {
 		cursor = Math.max(cursor, post.messageId);
 
+		if (post.incompleteAlbum || post.media.length > MAX_FEED_MEDIA) {
+			outcome.skipped++;
+			const recipient = row.rule.notifyChatId ?? row.rule.addedBy;
+			try {
+				await api.sendMessage(
+					recipient,
+					`⚠️ آلبوم پست ${post.messageId} در @${row.username} در پیش‌نمایش عمومی کامل یا قابل ارسال نبود؛ هیچ بخشی از آن در کانال مقصد منتشر نشد.`,
+					{ link_preview_options: { is_disabled: true } },
+				);
+			} catch {
+				console.warn(`[pollSources] could not notify admin that album ${post.messageId} was skipped`);
+			}
+			continue;
+		}
 		if (post.unsupported) {
 			outcome.skipped++;
 			continue;
@@ -138,7 +152,7 @@ async function captureFeedPost(
 	// همان محافظ حالت ادمین: هر پیام مبدأ فقط یک بار
 	if (!(await markMessageSeen(db, sourceChannelId, post.messageId, now))) return 'duplicate';
 
-	const media = post.media.slice(0, MAX_FEED_MEDIA);
+	const media = post.media;
 	const items: PostItem[] = [];
 	const extraPatches: Array<Record<string, unknown> | null> = [];
 

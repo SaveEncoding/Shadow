@@ -308,7 +308,7 @@ describe('publishing guards', () => {
 		expect((await getPost(db, id)).status).toBe('publishing');
 	});
 
-	it('claims a still-collecting album exactly once too', async () => {
+	it('does not claim an album until collection is closed', async () => {
 		const db = env.my_database;
 		const id = await createQueuedPost(db, {
 			sourceChannelId: SOURCE,
@@ -319,12 +319,15 @@ describe('publishing guards', () => {
 			createdBy: 555,
 			now: NOW,
 		});
-		await appendItem(db, id, textItem(1, 'آیتم آلبوم'), NOW);
+		await appendItem(db, id, photoItem(1, 'a'), NOW, NOW + 20);
+		await appendItem(db, id, photoItem(2, 'b'), NOW, NOW + 20);
 
 		expect((await getPost(db, id)).status).toBe('collecting');
-		expect(await claimForPublish(db, id, NOW)).toBe(true);
-		expect((await getPost(db, id)).status).toBe('publishing');
 		expect(await claimForPublish(db, id, NOW)).toBe(false);
+		expect(await finalizePost(db, id, NOW + 20, NOW + 20, true)).toBe(true);
+		expect(await claimForPublish(db, id, NOW + 20)).toBe(true);
+		expect((await getPost(db, id)).status).toBe('publishing');
+		expect(await claimForPublish(db, id, NOW + 20)).toBe(false);
 	});
 
 	it('schedules a retry and then gives up after the last attempt', async () => {
