@@ -7,7 +7,7 @@
 
 import { InlineKeyboard } from 'grammy';
 import { escapeHtml } from '../services/telegramService.js';
-import type { PostItem, QueuePost, SourceRule } from '../../core/schedule/types.js';
+import { UNCERTAIN_PUBLISH_ERROR, type PostItem, type QueuePost, type SourceRule } from '../../core/schedule/types.js';
 import { isValidChannelUsername, publicSourceChannelId } from '../../core/schedule/publicFeed.js';
 import { xSourceChannelId } from '../../core/sources/x.js';
 import { isUnfetchableUrlError } from '../services/postPublisher.js';
@@ -393,12 +393,15 @@ export function postDetailKeyboard(post: QueuePost, now: number): InlineKeyboard
 	const active = post.status === 'scheduled' || post.status === 'collecting' || post.status === 'failed';
 
 	if (active) {
-		kb.text('✅ انتشار الان', `ps:pub:${post.id}`).row();
+		const uncertain = post.lastError === UNCERTAIN_PUBLISH_ERROR;
+		const collecting = post.mediaGroupId !== null && (post.status === 'collecting' || (post.finalizeAt !== null && post.finalizeAt > now));
+		if (!uncertain && !collecting) kb.text('✅ انتشار الان', `ps:pub:${post.id}`).row();
 		const hasText = post.items.some((item) => (item.text ?? '').length > 0 || item.kind === 'text');
 		if (hasText) {
 			kb.text('✏️ ویرایش متن', `ps:txt:${post.id}`).row();
 		}
-		kb.text('⏰ تغییر زمان', `ps:dp:p${post.id}`).text('🗑 انصراف', `ps:del:${post.id}`).row();
+		if (!uncertain && !collecting) kb.text('⏰ تغییر زمان', `ps:dp:p${post.id}`);
+		kb.text('🗑 انصراف', `ps:del:${post.id}`).row();
 	}
 
 	kb.text('👁 پیش‌نمایش اصل پست', `ps:view:${post.id}`).row();
