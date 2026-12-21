@@ -9,6 +9,9 @@ export type ItemKind = 'text' | 'photo' | 'video' | 'document' | 'audio' | 'voic
 /** وضعیت یک پست در صف */
 export type QueueStatus = 'collecting' | 'scheduled' | 'publishing' | 'published' | 'failed' | 'canceled';
 
+/** پیام امن و ثابت برای پستی که ممکن است قبلاً منتشر شده باشد. */
+export const UNCERTAIN_PUBLISH_ERROR = 'معلوم نیست پست به کانال رسیده یا نه؛ کانال را بررسی کن. این ردیف دوباره ارسال نمی‌شود.';
+
 export const PAUSED_STATUSES: ReadonlyArray<QueueStatus> = ['published', 'failed', 'canceled'];
 
 /** یک آیتم (یک پیام تلگرام) داخل یک پست */
