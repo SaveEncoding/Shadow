@@ -115,34 +115,17 @@ export async function upsertPreview(
 	}
 }
 
-/** هاست یک لینک، برای نمایش در پیام ادمین (بدون پارامترها) */
-function urlHost(value: string): string {
-	try {
-		return new URL(value).host;
-	} catch {
-		return value.slice(0, 48);
-	}
-}
-
-/**
- * توضیحِ دقیقِ «چرا تلگرام نتوانست رسانه را بگیرد»، وقتی آیتم‌ها فقط لینک دارند.
- *
- * پیامِ پیش‌فرض در این حالت گمراه‌کننده است («بات را ادمین کن»)، چون مشکل
- * دسترسی نیست: آیتم `file_id` ندارد و تلگرام باید لینک را خودش دانلود کند.
- * این‌جا می‌گوییم دقیقاً چند آیتم لینک‌محور است، از کدام هاست، و آخرین تلاشِ
- * ما برای گرفتن `file_id` به چه خطایی خورده — تا دفعه‌ی بعد حدس نزنیم.
- */
+/** توضیحِ «تلگرام نتوانست رسانه را بگیرد»، بدون نمایش لینک یا خطای خام اسپول. */
 export function mediaFetchHint(post: QueuePost, error: string | null, spoolError: string | null): string | null {
 	if (!isUnfetchableUrlError(error)) return null;
 	const linked = post.items.filter((item) => itemSourceUrl(item) !== null);
 	if (linked.length === 0) return null;
 
-	const hosts = [...new Set(linked.map((item) => urlHost(itemSourceUrl(item)!)))];
 	const lines = [
-		`${toPersianDigits(linked.length)} آیتم این پست فقط لینک دارد (${hosts.join('، ')}) و file_id ندارد؛`,
+		`${toPersianDigits(linked.length)} آیتم این پست فقط لینک دارد و file_id ندارد؛`,
 		'تلگرام باید آن را خودش دانلود می‌کرد و نتوانست.',
 	];
-	if (spoolError) lines.push(`تلاشِ ما برای گرفتن file_id هم ناموفق بود: ${spoolError}`);
+	if (spoolError) lines.push('تلاش برای گرفتن file_id هم ناموفق بود.');
 	return lines.join(' ');
 }
 
@@ -159,6 +142,7 @@ export async function publishOne(api: SchedulerApi, db: D1Database, postId: numb
 
 	const channel = await getChannelByTelegramId(db, post.targetChannelId);
 	const title = channel?.title ?? String(post.targetChannelId);
+	const failureTitle = channel?.title ?? 'کانال مقصد';
 
 	// آیتم‌هایی که فقط لینک دارند (منبع وبی که `file_id` نگرفته) در لحظه‌ی ارسال
 	// وابسته‌اند به اینکه سرور تلگرام بتواند همان لحظه آن لینک را بگیرد؛ اگر
@@ -176,8 +160,9 @@ export async function publishOne(api: SchedulerApi, db: D1Database, postId: numb
 	// محتوای غیرقابل‌ارسال (خالی/نوع پشتیبانی‌نشده) خطای دائمی است؛ تلاش مجدد
 	// فقط صف را کند می‌کند و نتیجه‌اش عوض نمی‌شود.
 	if (plan.method === 'unsupported') {
+		const at = Math.floor(Date.now() / 1000);
 		await markFailed(db, postId, plan.reason, now, null, post.attempts + 1);
-		await upsertPreview(api, db, post, failedNotificationText({ ...post, lastError: plan.reason }, title), null, now);
+		await upsertPreview(api, db, post, failedNotificationText(post, failureTitle, { kind: 'unsupported', at }), null, now);
 		return { ok: false, status: 'failed' };
 	}
 
@@ -190,6 +175,8 @@ export async function publishOne(api: SchedulerApi, db: D1Database, postId: numb
 		return { ok: true, status: 'published' };
 	}
 
+	// Capture the failure time before updating the queue or notifying the admin, not the tick start.
+	const at = Math.floor(Date.now() / 1000);
 	// خطای موقت (شبکه/۵۰۰/۴۲۹) → تلاش مجدد؛ خطای دائمی → توقف و اطلاع به ادمین
 	const attempts = post.attempts + 1;
 	const retryable = result.errorCode === null || result.errorCode === 429 || (result.errorCode ?? 0) >= 500;
@@ -202,7 +189,11 @@ export async function publishOne(api: SchedulerApi, db: D1Database, postId: numb
 			api,
 			db,
 			post,
-			failedNotificationText({ ...post, lastError: result.error }, title, mediaFetchHint(post, result.error, spool.error)),
+			failedNotificationText({ ...post, lastError: result.error }, failureTitle, {
+				at,
+				errorCode: result.errorCode,
+				mediaHint: mediaFetchHint(post, result.error, spool.error),
+			}),
 			null,
 			now,
 		);
@@ -279,16 +270,10 @@ export async function recoverStuckPosts(api: SchedulerApi, db: D1Database, now: 
 		const post = await getPost(db, id);
 		if (!post) continue;
 		// عمداً دوباره ارسال نمی‌کنیم: ممکن است پیام واقعاً رفته باشد و دوبار پست شود.
+		const at = Math.floor(Date.now() / 1000);
 		await markFailed(db, id, 'انتشار نیمه‌تمام ماند؛ لطفاً وضعیت کانال را بررسی کنید.', now, null, post.attempts + 1);
 		const channel = await getChannelByTelegramId(db, post.targetChannelId);
-		await upsertPreview(
-			api,
-			db,
-			post,
-			failedNotificationText({ ...post, lastError: 'انتشار نیمه‌تمام ماند' }, channel?.title ?? ''),
-			null,
-			now,
-		);
+		await upsertPreview(api, db, post, failedNotificationText(post, channel?.title ?? 'کانال مقصد', { kind: 'stuck', at }), null, now);
 	}
 	return ids.length;
 }
