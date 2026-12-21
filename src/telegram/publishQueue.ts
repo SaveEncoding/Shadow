@@ -24,7 +24,7 @@ import {
 	retryDelaySeconds,
 	toPersianDigits,
 } from '../core/schedule/timing.js';
-import type { QueuePost } from '../core/schedule/types.js';
+import { UNCERTAIN_PUBLISH_ERROR, type QueuePost } from '../core/schedule/types.js';
 import { getChannelByTelegramId } from './db/channels.js';
 import {
 	claimForPublish,
@@ -171,7 +171,14 @@ export async function publishOne(
 	if (plan.method === 'unsupported') {
 		const at = Math.floor(Date.now() / 1000);
 		await markFailed(db, postId, plan.reason, now, null, post.attempts + 1);
-		await upsertPreview(api, db, post, failedNotificationText(post, failureTitle, { kind: 'unsupported', at }), null, now);
+		await upsertPreview(
+			api,
+			db,
+			post,
+			failedNotificationText(post, failureTitle, { kind: 'unsupported', at, mediaHint: plan.reason }),
+			null,
+			now,
+		);
 		return { ok: false, status: 'failed' };
 	}
 
@@ -207,13 +214,7 @@ export async function publishOne(
 	if (result.ok) {
 		await markPublished(db, postId, result.messageId, now);
 		const link = channelPostLink(channel?.username ?? null, result.messageId);
-		const note =
-			downloadFailures.length > 0
-				? [result.note, `دانلود مستقیم ناموفق بود (${describeDownloadFailures(downloadFailures, toPersianDigits)})`]
-						.filter(Boolean)
-						.join(' ')
-				: result.note;
-		await upsertPreview(api, db, post, publishedNotificationText({ ...post, publishedAt: now }, title, link, note), null, now);
+		await upsertPreview(api, db, post, publishedNotificationText({ ...post, publishedAt: now }, title, link, result.note), null, now);
 		return { ok: true, status: 'published' };
 	}
 
@@ -224,7 +225,14 @@ export async function publishOne(
 	const retryable = !result.uncertain && (result.errorCode === null || result.errorCode === 429 || (result.errorCode ?? 0) >= 500);
 	const canRetry = retryable && attempts < MAX_PUBLISH_ATTEMPTS;
 
-	await markFailed(db, postId, result.error ?? 'خطای نامشخص', now, canRetry ? now + retryDelaySeconds(attempts) : null, attempts);
+	await markFailed(
+		db,
+		postId,
+		result.uncertain ? UNCERTAIN_PUBLISH_ERROR : (result.error ?? 'خطای نامشخص'),
+		now,
+		canRetry ? now + retryDelaySeconds(attempts) : null,
+		attempts,
+	);
 
 	if (!canRetry) {
 		await upsertPreview(
@@ -240,7 +248,7 @@ export async function publishOne(
 						downloadFailures.length > 0
 							? `دانلود مستقیم هم ناموفق بود: ${describeDownloadFailures(downloadFailures, toPersianDigits)}.`
 							: null,
-						result.uncertain ? 'معلوم نیست پست به کانال رسیده یا نه؛ کانال را بررسی کن. خودکار دوباره ارسال نمی‌شود.' : null,
+						result.uncertain ? UNCERTAIN_PUBLISH_ERROR : null,
 					]
 						.filter(Boolean)
 						.join(' ') || null,
@@ -296,8 +304,10 @@ async function closeDueAlbums(db: D1Database, now: number, ids: number[]): Promi
 
 		const delay = post.sourceChannelId ? (delayBySource.get(post.sourceChannelId) ?? DEFAULT_DELAY_MINUTES) : DEFAULT_DELAY_MINUTES;
 		// انتشار = لحظه‌ی رسیدن اولین آیتم + تأخیر (نه لحظه‌ی پایان‌بندی جمع‌آوری)
-		const publishAt = Math.round(Math.max(post.createdAt + delay * SECONDS_PER_MINUTE, post.createdAt + ALBUM_GRACE_SECONDS));
-		if (await finalizePost(db, post.id, publishAt, now)) {
+		const scheduledAt =
+			post.sourceChannelId === 0 && post.mediaGroupId !== null ? post.publishAt : post.createdAt + delay * SECONDS_PER_MINUTE;
+		const publishAt = Math.round(Math.max(scheduledAt, post.createdAt + ALBUM_GRACE_SECONDS));
+		if (await finalizePost(db, post.id, publishAt, now, true)) {
 			finalized.push(post.id);
 			// اگر تأخیر صفر بود (یا گذشته)، همین حالا قابل انتشار است
 			if (publishAt > now) publishable.delete(post.id);
@@ -322,7 +332,7 @@ export async function recoverStuckPosts(api: SchedulerApi, db: D1Database, now: 
 		if (!post) continue;
 		// عمداً دوباره ارسال نمی‌کنیم: ممکن است پیام واقعاً رفته باشد و دوبار پست شود.
 		const at = Math.floor(Date.now() / 1000);
-		await markFailed(db, id, 'انتشار نیمه‌تمام ماند؛ لطفاً وضعیت کانال را بررسی کنید.', now, null, post.attempts + 1);
+		await markFailed(db, id, UNCERTAIN_PUBLISH_ERROR, now, null, post.attempts + 1);
 		const channel = await getChannelByTelegramId(db, post.targetChannelId);
 		await upsertPreview(api, db, post, failedNotificationText(post, channel?.title ?? 'کانال مقصد', { kind: 'stuck', at }), null, now);
 	}
