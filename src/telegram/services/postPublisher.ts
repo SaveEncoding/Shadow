@@ -11,7 +11,6 @@
  *   - یک مسیر کد به‌جای دو مسیر (کپی دست‌نخورده و ارسال ویرایش‌شده).
  */
 
-import { toPersianDigits } from '../../core/schedule/timing.js';
 import type { PostItem, QueuePost } from '../../core/schedule/types.js';
 import { MAX_CAPTION_LENGTH, splitTextWithEntities } from '../../core/text/split.js';
 import type { HtmlTextEntity } from '../../core/text/htmlToEntities.js';
@@ -58,7 +57,7 @@ export interface PublishResult {
 	errorCode: number | null;
 	/**
 	 * توضیح فارسی برای ادمین وقتی پست منتشر شده ولی **کامل** نبوده است
-	 * (مثلاً یک آیتمِ آلبوم حذف شده). `null` یعنی همه چیز کامل بوده.
+	 * (مثلاً استفاده از مسیر آپلود مستقیم).
 	 */
 	note: string | null;
 	/**
@@ -118,13 +117,16 @@ function textPlan(chatId: number, text: string, entities: unknown[]): SingleStep
 }
 
 export function buildPublishPlan(post: QueuePost, targetChannelId: number): PublishPlan {
-	const items = post.items.filter((item) => item.kind !== 'unsupported');
+	const items = post.items;
 
 	if (items.length === 0) {
 		return { method: 'unsupported', reason: 'این پست محتوای قابل ارسالی ندارد.', items: 0 };
 	}
 
 	const first = items[0]!;
+	if (post.mediaGroupId !== null && items.length === 1) {
+		return { method: 'unsupported', reason: 'از آلبوم فقط یک آیتم دریافت شد؛ آلبوم ناقص ارسال نمی‌شود.', items: 1 };
+	}
 
 	// ── پست تک‌آیتمی متنی ──
 	if (items.length === 1 && first.kind === 'text') {
@@ -176,6 +178,14 @@ export function buildPublishPlan(post: QueuePost, targetChannelId: number): Publ
 		return { method: 'unsupported', reason: 'آلبوم بیش از ۱۰ آیتم دارد.', items: items.length };
 	}
 
+	const compatible =
+		items.every((item) => item.kind === 'photo' || item.kind === 'video') ||
+		items.every((item) => item.kind === 'document') ||
+		items.every((item) => item.kind === 'audio');
+	if (!compatible) {
+		return { method: 'unsupported', reason: 'انواع رسانهٔ آلبوم برای ارسال یکجا با هم سازگار نیستند.', items: items.length };
+	}
+
 	const missingRef = items.find((item) => !mediaRef(item));
 	if (missingRef) {
 		return { method: 'unsupported', reason: 'یکی از رسانه‌های آلبوم مرجعی برای ارسال ندارد.', items: items.length };
@@ -195,7 +205,7 @@ export function buildPublishPlan(post: QueuePost, targetChannelId: number): Publ
 	const albumCaption = captionParts[0] ?? null;
 
 	const media = items.map((item, index) => {
-		const type = item.kind === 'video' ? 'video' : item.kind === 'document' ? 'document' : 'photo';
+		const type = item.kind;
 		const entry: Record<string, unknown> = { type, media: mediaRef(item) };
 		if (index === 0 && albumCaption) {
 			// سقف کپشن ۱۰۲۴ است؛ بیشتر از آن در پیام جدا نمی‌گنجد
@@ -215,18 +225,6 @@ export function buildPublishPlan(post: QueuePost, targetChannelId: number): Publ
 	return { method: 'sendMediaGroup', args: [targetChannelId, media, {}], items: items.length };
 }
 
-/** یک آیتم آلبوم در قالب `InputMedia*` تلگرام */
-interface AlbumMediaEntry {
-	type: string;
-	media: string;
-	caption?: string;
-	caption_entities?: unknown[];
-	width?: number;
-	height?: number;
-	duration?: number;
-	supports_streaming?: boolean;
-}
-
 /**
  * خطاهایی که یعنی تلگرام نتوانست یک URL را خودش بگیرد.
  *
@@ -239,109 +237,6 @@ const UNFETCHABLE_URL_ERRORS = /WEBPAGE_(CURL_FAILED|MEDIA_EMPTY|NOT_FOUND|URL_I
 
 export function isUnfetchableUrlError(message: string | null): boolean {
 	return message !== null && UNFETCHABLE_URL_ERRORS.test(message);
-}
-
-/** مرجعی که تلگرام باید خودش از اینترنت بگیرد (یعنی `file_id` نیست) */
-function isUrlOnlyRef(ref: string): boolean {
-	return /^https?:\/\//i.test(ref);
-}
-
-/** شماره‌ی آیتمی که تلگرام در پیام خطا نام برده: `failed to send message #4` */
-function failedItemIndex(message: string | null): number | null {
-	const match = message?.match(/message #(\d+)/i);
-	if (!match) return null;
-	const index = Number(match[1]) - 1;
-	return Number.isInteger(index) && index >= 0 ? index : null;
-}
-
-/** رونوشت یک آیتم آلبوم بدون کپشن (کپشن بعداً فقط روی آیتم اول می‌نشیند) */
-function withoutCaption(entry: AlbumMediaEntry): AlbumMediaEntry {
-	const next: AlbumMediaEntry = { type: entry.type, media: entry.media };
-	if (typeof entry.width === 'number') next.width = entry.width;
-	if (typeof entry.height === 'number') next.height = entry.height;
-	if (typeof entry.duration === 'number') next.duration = entry.duration;
-	if (typeof entry.supports_streaming === 'boolean') next.supports_streaming = entry.supports_streaming;
-	return next;
-}
-
-/** تنظیمات رسانه برای ارسال تک‌رسانه (آرگومان سوم متدهای `send*`) */
-function mediaOptions(entry: AlbumMediaEntry): Record<string, unknown> {
-	const other: Record<string, unknown> = {};
-	if (typeof entry.width === 'number') other.width = entry.width;
-	if (typeof entry.height === 'number') other.height = entry.height;
-	if (typeof entry.duration === 'number') other.duration = entry.duration;
-	if (typeof entry.supports_streaming === 'boolean') other.supports_streaming = entry.supports_streaming;
-	return other;
-}
-
-/**
- * نقشه‌ی جایگزین برای وقتی که تلگرام یکی از آیتم‌های آلبوم را نتوانست بگیرد:
- * همان آلبوم، بدون آن آیتم.
- *
- * چرا؟ تلگرام آلبوم را یک‌جا می‌فرستد؛ اگر نتواند یکی از آیتم‌ها را بگیرد،
- * هیچ‌کدام منتشر نمی‌شوند. یعنی یک لینکِ خراب، سه عکسِ سالم را هم می‌کشد.
- *
- * کدام آیتم حذف می‌شود؟
- *   ۱. همانی که تلگرام در پیام خطا نام برده (`message #4`)؛
- *   ۲. وگرنه همه‌ی آیتم‌هایی که فقط URL دارند (مرجعشان `file_id` نیست، پس
- *      تلگرام باید خودش دانلود کند — دقیقاً همان‌جایی که ممکن است شکست بخورد).
- *
- * @returns نقشه‌ی تازه، یا `null` اگر کوتاه‌کردن ممکن نباشد (تک‌رسانه، آلبومی
- *   که هیچ آیتم URL-محور ندارد، یا آلبومی که با حذف چیزی از آن نمی‌ماند)
- */
-export function albumWithoutFailingItem(plan: PublishPlan, errorMessage: string | null): SingleStepPlan | null {
-	if (plan.method !== 'sendMediaGroup') return null;
-	const [chatId, media] = plan.args;
-	if (typeof chatId !== 'number' || !Array.isArray(media)) return null;
-
-	const entries: AlbumMediaEntry[] = [];
-	for (const entry of media) {
-		if (typeof entry !== 'object' || entry === null) return null;
-		const candidate = entry as { type?: unknown; media?: unknown };
-		if (typeof candidate.type !== 'string' || typeof candidate.media !== 'string') return null;
-		entries.push(entry as AlbumMediaEntry);
-	}
-	if (entries.length < 2) return null;
-
-	// فقط آیتم‌هایی حذف می‌شوند که مرجعشان URL است. چرا؟ آیتمی که `file_id` دارد
-	// نیازی به دانلود ندارد، پس اگر تلگرام خطای WEBPAGE داده، تقصیرِ آن آیتم
-	// نبوده (مثلاً پیش‌نمایشِ لینکی داخل کپشن بوده) و حذفش یعنی از دست رفتن
-	// محتوایی که تلگرام می‌توانسته تحویل بدهد.
-	const named = failedItemIndex(errorMessage);
-	const drop = new Set<number>();
-	if (named !== null && named < entries.length && isUrlOnlyRef(entries[named]!.media)) {
-		drop.add(named);
-	} else {
-		entries.forEach((entry, index) => {
-			if (isUrlOnlyRef(entry.media)) drop.add(index);
-		});
-	}
-	if (drop.size === 0) return null;
-
-	// کپشن ممکن است روی همان آیتمی بوده باشد که حذف می‌شود؛ نگهش می‌داریم تا
-	// متن پست همراهِ رسانه گم نشود.
-	const captionEntry = entries.find((entry) => (entry.caption ?? '').trim().length > 0) ?? null;
-	const kept = entries.filter((_, index) => !drop.has(index)).map(withoutCaption);
-	if (kept.length === 0) return null;
-
-	// یک آیتم مانده ⇒ دیگر آلبوم نیست و باید با متد تک‌رسانه فرستاده شود
-	if (kept.length === 1) {
-		const only = kept[0]!;
-		const method = SINGLE_MEDIA_METHOD[only.type];
-		if (!method) return null;
-		const other = mediaOptions(only);
-		if (captionEntry) {
-			other.caption = captionEntry.caption;
-			if (captionEntry.caption_entities) other.caption_entities = captionEntry.caption_entities;
-		}
-		return { method, args: [chatId, only.media, other], items: 1 };
-	}
-
-	if (captionEntry) {
-		kept[0]!.caption = captionEntry.caption;
-		if (captionEntry.caption_entities) kept[0]!.caption_entities = captionEntry.caption_entities;
-	}
-	return { method: 'sendMediaGroup', args: [chatId, kept, {}], items: kept.length };
 }
 
 /** استخراج کد/متن خطای تلگرام به شکل یکسان */
@@ -358,7 +253,7 @@ export function describeTelegramError(err: unknown): { message: string; code: nu
  */
 /**
  * مسیر جایگزین وقتی تلگرام قطعاً (HTTP 400) نتوانسته لینکِ رسانه را بگیرد و چیزی
- * ارسال نشده است. `null` یعنی جایگزینی در کار نیست و روالِ قبلی ادامه پیدا می‌کند.
+ * ارسال نشده است. `null` یعنی جایگزینی در کار نیست و همان خطا گزارش می‌شود.
  */
 export type UnfetchableFallback = (plan: PublishPlan) => Promise<PublishResult | null>;
 
@@ -385,7 +280,7 @@ export async function executePublishPlan(api: PublisherApi, plan: PublishPlan, f
 					error: result.error,
 					errorCode: result.errorCode,
 					note: result.note,
-					uncertain: firstId !== null,
+					uncertain: firstId !== null || result.uncertain === true,
 				};
 			}
 			if (firstId === null) firstId = result.messageId;
@@ -395,28 +290,11 @@ export async function executePublishPlan(api: PublisherApi, plan: PublishPlan, f
 
 	const result = await executePlanOnce(api, plan);
 
-	// تلگرام نتوانسته یکی از آیتم‌ها را بگیرد ⇒ همان آلبوم بدون آن آیتم.
-	// فقط یک بار: اگر باز هم شکست خورد، خطا به همان شکل قبل برمی‌گردد تا پست
-	// طبق روال «غیرقابل تلاش مجدد» ثبت شود و ادمین خبر دار شود.
+	// فقط وقتی تلگرام با ۴۰۰ به‌طور قطعی درخواست را رد کرد، همان آلبوم کامل را با آپلود امتحان می‌کنیم.
+	// اگر دانلود ممکن نبود، هیچ آلبوم ناقص یا تک‌رسانه‌ای به مقصد نمی‌فرستیم.
 	if (!result.ok && fallback && result.errorCode === 400 && isUnfetchableUrlError(result.error)) {
 		const alt = await fallback(plan);
 		if (alt) return alt;
-	}
-
-	if (!result.ok && isUnfetchableUrlError(result.error)) {
-		const shorter = albumWithoutFailingItem(plan, result.error);
-		if (shorter) {
-			console.warn('[postPublisher] Telegram could not fetch an album item; retrying without it:', result.error);
-			const retried = await executePlanOnce(api, shorter);
-			if (retried.ok) {
-				const dropped = plan.items - shorter.items;
-				return {
-					...retried,
-					note: `${toPersianDigits(dropped)} آیتم از آلبوم منتشر نشد، چون تلگرام نتوانست آن را دریافت کند.`,
-				};
-			}
-			return retried;
-		}
 	}
 
 	return result;
@@ -429,11 +307,25 @@ async function executePlanOnce(api: PublisherApi, plan: SingleStepPlan): Promise
 			return { ok: false, messageId: null, error: `متد ${plan.method} در کلاینت موجود نیست.`, errorCode: null, note: null };
 		}
 		const result = (await fn.apply(api, plan.args)) as { message_id?: number } | Array<{ message_id?: number }>;
+		if (
+			plan.method === 'sendMediaGroup' &&
+			(!Array.isArray(result) || result.length !== plan.items || !result.every((entry) => Number.isInteger(entry?.message_id)))
+		) {
+			return {
+				ok: false,
+				messageId: null,
+				error: 'تعداد پیام‌های تأییدشدهٔ آلبوم با تعداد آیتم‌ها یکی نیست.',
+				errorCode: null,
+				note: null,
+				uncertain: true,
+			};
+		}
 		const messageId = Array.isArray(result) ? (result[0]?.message_id ?? null) : (result?.message_id ?? null);
 		return { ok: true, messageId: messageId === null ? null : Number(messageId), error: null, errorCode: null, note: null };
 	} catch (err) {
 		const { message, code } = describeTelegramError(err);
-		return { ok: false, messageId: null, error: message, errorCode: code, note: null };
+		const uncertain = plan.method === 'sendMediaGroup' && (code === null || code >= 500);
+		return { ok: false, messageId: null, error: message, errorCode: code, note: null, ...(uncertain ? { uncertain } : {}) };
 	}
 }
 
