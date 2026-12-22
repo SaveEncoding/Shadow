@@ -3,6 +3,10 @@ import { env } from 'cloudflare:test';
 import { createBot, executionCtxStorage } from '../src/telegram/bot.js';
 import { adminPanelFeature } from '../src/telegram/features/adminPanel.js';
 import { getCronNotifyState } from '../src/telegram/db/cronNotify.js';
+import { getWebImageMode } from '../src/telegram/db/settings.js';
+import { menuFeature } from '../src/telegram/features/menu.js';
+import { Role } from '../src/telegram/constants/roles.js';
+import { createScheduleTables } from './helpers/scheduleSchema.js';
 
 /**
  * تست یکپارچه‌ی دکمه‌ی «اعلان‌های خودکار» در پنل مدیریت.
@@ -51,7 +55,9 @@ async function setupBot() {
 	calls = [];
 	const bot = createBot({ ...env, TELEGRAM_TOKEN: '123:test', TELEGRAM_WEBHOOK_SECRET: 'secret' });
 	// نقش از env خوانده می‌شود، پس بدون ردیف در `users` هم FOUNDER است.
-	adminPanelFeature(bot, { ...env, FOUNDER_TELEGRAM_ID: String(USER.id) });
+	const botEnv = { ...env, FOUNDER_TELEGRAM_ID: String(USER.id) };
+	menuFeature(bot, botEnv);
+	adminPanelFeature(bot, botEnv);
 	bot.api.config.use((prev, method, payload) => {
 		calls.push({ method, payload });
 		return Promise.resolve({ ok: true, result: fakeResult(method, payload) });
@@ -63,15 +69,15 @@ async function setupBot() {
 
 let updateId = 1;
 
-function callbackUpdate(data) {
+function callbackUpdate(data, from = USER, chatType = 'private') {
 	return {
 		update_id: updateId++,
 		callback_query: {
 			id: String(updateId),
-			from: USER,
+			from,
 			chat_instance: 'ci',
 			data,
-			message: { message_id: 50, date: 1_700_000_000, chat: CHAT, text: 'previous' },
+			message: { message_id: 50, date: 1_700_000_000, chat: { ...CHAT, id: from.id, type: chatType }, text: 'previous' },
 		},
 	};
 }
@@ -93,13 +99,12 @@ const buttonText = (callbackData) => lastButtons().find((b) => b.callback_data =
 beforeAll(async () => {
 	await env.my_database.exec(USERS_TABLE);
 	await env.my_database.exec(USER_LOGS_TABLE);
-	await env.my_database.exec(
-		'CREATE TABLE IF NOT EXISTS bot_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT DEFAULT (CURRENT_TIMESTAMP));',
-	);
+	await createScheduleTables(env.my_database);
 });
 
 beforeEach(async () => {
 	await env.my_database.exec('DELETE FROM bot_settings;');
+	await env.my_database.exec('DELETE FROM users;');
 });
 
 describe('admin cron notification toggle', () => {
@@ -148,5 +153,46 @@ describe('admin cron notification toggle', () => {
 			master: true,
 			items: { cleanup: true, admin_sync: true },
 		});
+	});
+});
+
+describe('admin web image mode', () => {
+	const developer = { ...USER, id: 778 };
+	const admin = { ...USER, id: 779 };
+	async function setRole(user, role) {
+		await env.my_database.prepare('INSERT INTO users (id, first_name, role) VALUES (?, ?, ?)').bind(user.id, user.first_name, role).run();
+	}
+
+	it('offers both modes from the private panel, defaults to documents, and persists explicit mode selections', async () => {
+		await setRole(developer, Role.DEVELOPER);
+		const bot = await setupBot();
+		await dispatch(bot, callbackUpdate('m:ad', developer));
+		expect(lastCallbacks()).toContain('admin:webimage');
+		await dispatch(bot, callbackUpdate('admin:webimage', developer));
+		expect(lastScreenText()).toContain('حالت فعلی: <b>📎 سند بدون فشرده‌سازی</b>');
+		expect(buttonText('admin:webimage:set:document')).toMatch(/^✓ /);
+		expect(lastCallbacks()).toEqual(['admin:webimage:set:document', 'admin:webimage:set:inline', 'm:ad', 'm:h']);
+		await dispatch(bot, callbackUpdate('admin:webimage:set:inline', developer));
+		await dispatch(bot, callbackUpdate('admin:webimage:set:inline', developer));
+		expect(await getWebImageMode(env.my_database)).toBe('inline');
+		expect(buttonText('admin:webimage:set:inline')).toMatch(/^✓ /);
+		await dispatch(bot, callbackUpdate('admin:webimage:set:document', USER));
+		expect(await getWebImageMode(env.my_database)).toBe('document');
+		expect(buttonText('admin:webimage:set:document')).toMatch(/^✓ /);
+	});
+
+	it('hides the entry and rejects direct mutation in groups or below developer level', async () => {
+		await setRole(admin, Role.EXEC_ADMIN);
+		const bot = await setupBot();
+		await dispatch(bot, callbackUpdate('m:ad', admin));
+		expect(lastCallbacks()).not.toContain('admin:webimage');
+		await dispatch(bot, callbackUpdate('m:ad', USER, 'group'));
+		expect(lastCallbacks()).not.toContain('admin:webimage');
+		await dispatch(bot, callbackUpdate('admin:webimage:set:inline', admin));
+		expect(calls.findLast((c) => c.method === 'answerCallbackQuery').payload.text).toContain('دسترسی کافی ندارید');
+		await dispatch(bot, callbackUpdate('admin:webimage:set:inline', USER, 'group'));
+		expect(calls.findLast((c) => c.method === 'answerCallbackQuery').payload.text).toContain('فقط در چت خصوصی');
+		await dispatch(bot, callbackUpdate('admin:webimage:set:unknown', USER));
+		expect(await env.my_database.prepare('SELECT value FROM bot_settings').first()).toBeNull();
 	});
 });

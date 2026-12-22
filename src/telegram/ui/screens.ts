@@ -1,3 +1,4 @@
+import type { WebImageMode } from '../db/settings.js';
 import { sectionKeyboard } from './buttonSections.js';
 import { InlineKeyboard } from 'grammy';
 import { escapeHtml } from '../../core/text/escape.js';
@@ -300,9 +301,36 @@ export function adminHubKeyboard(userRole: number, privateChat = false): InlineK
 	}
 	kb.text('🔔 اعلان‌های خودکار', 'admin:cron').row();
 	kb.text('⚙️ تنظیمات', 'm:se').row();
-	if (privateChat && userRole >= Role.DEVELOPER) kb.text('🎛 مدیریت دکمه‌ها', 'bm').row();
+	if (privateChat && userRole >= Role.DEVELOPER) {
+		kb.text('🖼 کیفیت عکس‌های وب', 'admin:webimage').row();
+		kb.text('🎛 مدیریت دکمه‌ها', 'bm').row();
+	}
 	kb.text('🏠 منوی اصلی', 'm:h');
 	return kb;
+}
+
+const WEB_IMAGE_LABEL: Record<WebImageMode, string> = { document: '📎 سند بدون فشرده‌سازی', inline: '🖼 عکس داخل پیام (فشرده)' };
+
+export function webImageModeText(mode: WebImageMode): string {
+	return [
+		'🖼 <b>کیفیت عکس‌های وب</b>',
+		'',
+		`حالت فعلی: <b>${WEB_IMAGE_LABEL[mode]}</b>`,
+		'',
+		'• <b>سند:</b> فایل بدون فشرده‌سازی دوباره ارسال می‌شود. در آلبوم ترکیبی، ویدیو هم کنار عکس‌ها به‌صورت فایل می‌آید.',
+		'• <b>داخل پیام:</b> عکس و ویدیو داخل پیام نمایش داده می‌شوند، ولی تلگرام ممکن است عکس را کوچک یا فشرده کند.',
+		'',
+		'در حالت بدون عضویت، پیش‌نمایش عمومی تلگرام ممکن است از فایل اصلی کوچک‌تر باشد.',
+		'این تنظیم برای همهٔ مقصدها و پست‌های وبِ دارای عکس، هنگام ارسال اعمال می‌شود. روی فوروارد دستی یا کانال‌هایی که بات در آن‌ها ادمین است اثری ندارد.',
+	].join('\n');
+}
+
+export function webImageModeKeyboard(mode: WebImageMode): InlineKeyboard {
+	const kb = new InlineKeyboard();
+	for (const choice of ['document', 'inline'] as const) {
+		kb.text(`${choice === mode ? '✓ ' : ''}${WEB_IMAGE_LABEL[choice]}`, `admin:webimage:set:${choice}`).row();
+	}
+	return kb.text('« پنل مدیریت', 'm:ad').text('🏠 منوی اصلی', 'm:h');
 }
 
 /** برچسب فارسی هر کرون در صفحه‌ی اعلان‌ها */

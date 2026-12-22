@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { env } from 'cloudflare:test';
+import { InputFile } from 'grammy';
 import {
 	MAX_X_FAILURES,
 	MIN_X_POLL_SECONDS,
@@ -29,15 +30,10 @@ const HANDLE = 'openai';
 class FakeApi {
 	constructor() {
 		this.calls = [];
-		this.failSpool = false;
 	}
 
 	async _send(method, args) {
 		this.calls.push({ method, args });
-		if (method === 'sendPhoto') {
-			if (this.failSpool) throw new Error('Bad Request: failed to get HTTP URL content');
-			return { message_id: 800, photo: [{ file_id: 'x-photo', width: 1200, height: 800 }] };
-		}
 		if (method === 'sendMessage') return { message_id: 801 };
 		if (method === 'sendMediaGroup') return args[1].map(() => ({ message_id: 802 }));
 		return { message_id: 803 };
@@ -262,7 +258,7 @@ describe('pollOneXSource', () => {
 		expect(await listPendingPosts(env.my_database, TARGET)).toHaveLength(1);
 	});
 
-	it('copies the images of a tweet as an album and spools durable file ids', async () => {
+	it('copies the images of a tweet as an album without spooling compressed copies', async () => {
 		await addXRule();
 		await setCursor('300');
 		timeline = [
@@ -281,20 +277,18 @@ describe('pollOneXSource', () => {
 		const [post] = await listPendingPosts(env.my_database, TARGET);
 		expect(post.items).toHaveLength(2);
 		expect(post.items.map((i) => i.kind)).toEqual(['photo', 'photo']);
-		expect(post.items[0].fileId).toBe('x-photo');
+		expect(post.items.map((item) => item.fileId)).toEqual([null, null]);
 		expect(post.items[0].text).toBe('دو عکس');
 		expect(post.items[1].text).toBeNull();
 		expect(post.items[0].sourceMessageId).toBe(xItemKey('301', 0));
 		expect(post.items[1].sourceMessageId).toBe(xItemKey('301', 1));
 
-		// پیام موقت spool پاک شده است
-		expect(api.calls.some((c) => c.method === 'deleteMessage')).toBe(true);
+		expect(api.calls.map((c) => c.method)).toEqual(['sendMessage']);
 	});
 
-	it('falls back to the image url when spooling fails', async () => {
+	it('retains the source URL for a single X image', async () => {
 		await addXRule();
 		await setCursor('400');
-		api.failSpool = true;
 		timeline = [
 			tweet('401', 'عکس', {
 				attachments: { media_keys: ['k1'] },
@@ -455,7 +449,7 @@ describe('end to end', () => {
 		expect((await getPost(env.my_database, queued.id)).status).toBe('published');
 	});
 
-	it('publishes an x album with the spooled photo', async () => {
+	it('requests the original-size X image and publishes its bytes as a file', async () => {
 		await addXRule({ delayMinutes: 1 });
 		await setCursor('950');
 		timeline = [
@@ -474,10 +468,22 @@ describe('end to end', () => {
 		});
 
 		api.calls = [];
-		await publishDuePosts(env, { api, now: NOW + 60, fetchImpl: async () => new Response('{}', { status: 200 }) });
-
-		const sent = api.channelSends().find((c) => c.method === 'sendPhoto');
-		expect(sent.args[1]).toBe('x-photo'); // file_id پایدار، نه URL
+		const bytes = Uint8Array.of(255, 216, 255, 224, 4, 5, 6);
+		const fetched = [];
+		await publishDuePosts(env, {
+			api,
+			now: NOW + 60,
+			fetchImpl: async (url) => {
+				fetched.push(url);
+				return new Response(bytes, { headers: { 'content-type': 'image/jpeg' } });
+			},
+		});
+		expect(fetched).toContain('https://pbs.twimg.com/media/z?format=jpg&name=orig');
+		expect(fetched).not.toContain('https://pbs.twimg.com/media/z.jpg');
+		const sent = api.channelSends().find((c) => c.method === 'sendDocument');
+		expect(sent.args[1]).toBeInstanceOf(InputFile);
+		expect(await sent.args[1].toRaw()).toEqual(bytes);
+		expect(api.channelSends().map((c) => c.method)).toEqual(['sendDocument']);
 		expect(sent.args[2].caption).toBe('کپشن آلبوم');
 	});
 });

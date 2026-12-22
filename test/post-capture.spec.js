@@ -62,13 +62,14 @@ describe('extractPostItem', () => {
 		expect(item).toMatchObject({ kind: 'text', text: 'سلام دنیا', entities, fileId: null });
 	});
 
-	it('picks the largest photo and its caption', () => {
+	it('picks the largest photo regardless of rendition order and keeps its caption', () => {
 		const item = extractPostItem(
 			channelPost({
 				text: undefined,
 				photo: [
+					{ file_id: 'big', width: 1280, height: 1280, file_size: 590_000 },
 					{ file_id: 'small', width: 90, height: 90 },
-					{ file_id: 'big', width: 1280, height: 1280 },
+					{ file_id: 'same-dimensions-smaller-file', width: 1280, height: 1280, file_size: 310_000 },
 				],
 				caption: 'کپشن',
 				caption_entities: [{ type: 'bold', offset: 0, length: 4 }],

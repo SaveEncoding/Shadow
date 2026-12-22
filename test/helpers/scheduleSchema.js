@@ -5,6 +5,7 @@
  * (چون `D1Database.exec` دستور چندخطی را اجرا نمی‌کند).
  */
 export const SCHEDULE_SCHEMA = [
+	'CREATE TABLE IF NOT EXISTS bot_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT DEFAULT (CURRENT_TIMESTAMP));',
 	'CREATE TABLE IF NOT EXISTS post_sources ( id INTEGER PRIMARY KEY AUTOINCREMENT, source_channel_id INTEGER NOT NULL UNIQUE, source_title TEXT, source_username TEXT, target_channel_id INTEGER NOT NULL, delay_minutes INTEGER NOT NULL DEFAULT 30, enabled INTEGER NOT NULL DEFAULT 1, notify_chat_id INTEGER, added_by INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL );',
 	'CREATE INDEX IF NOT EXISTS idx_post_sources_target ON post_sources(target_channel_id);',
 	"CREATE TABLE IF NOT EXISTS post_queue ( id INTEGER PRIMARY KEY AUTOINCREMENT, source_channel_id INTEGER NOT NULL, source_title TEXT, source_username TEXT, target_channel_id INTEGER NOT NULL, media_group_id TEXT, status TEXT NOT NULL DEFAULT 'collecting', publish_at INTEGER NOT NULL, finalize_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, published_at INTEGER, published_message_id INTEGER, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_by INTEGER, preview_chat_id INTEGER, preview_message_id INTEGER, edited INTEGER NOT NULL DEFAULT 0 );",

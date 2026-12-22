@@ -35,7 +35,7 @@ export interface TelegramPostMessage {
 	entities?: unknown[];
 	caption?: string;
 	caption_entities?: unknown[];
-	photo?: Array<{ file_id: string; width: number; height: number }>;
+	photo?: Array<{ file_id: string; width: number; height: number; file_size?: number }>;
 	video?: { file_id: string; width?: number; height?: number; duration?: number };
 	document?: { file_id: string; file_name?: string };
 	audio?: { file_id: string; duration?: number; title?: string };
@@ -79,7 +79,12 @@ export function extractPostItem(message: TelegramPostMessage): PostItem | null {
 	}
 
 	if (message.photo && message.photo.length > 0) {
-		const best = message.photo[message.photo.length - 1]!;
+		// The Bot API exposes the available sizes, but does not promise their order.
+		// Reuse the source file ID instead of downloading and re-uploading a rendition.
+		const best = message.photo.reduceRight((best, candidate) => {
+			const pixels = candidate.width * candidate.height - best.width * best.height;
+			return pixels > 0 || (pixels === 0 && (candidate.file_size ?? 0) > (best.file_size ?? 0)) ? candidate : best;
+		});
 		return {
 			...base,
 			kind: 'photo',

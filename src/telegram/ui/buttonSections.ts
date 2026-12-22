@@ -82,6 +82,7 @@ export const BUTTON_SECTIONS = {
 			{ id: 'users', label: '📋 کاربران ویژه', callback: 'admin:list_privileged' },
 			{ id: 'roles', label: '👥 مدیریت نقش‌ها', callback: 'admin:roles' },
 			{ id: 'cron', label: '🔔 اعلان‌های خودکار', callback: 'admin:cron' },
+			{ id: 'webimage', label: '🖼 کیفیت عکس‌های وب', callback: 'admin:webimage' },
 			{ id: 'settings', label: '⚙️ تنظیمات', callback: 'm:se' },
 		],
 	},

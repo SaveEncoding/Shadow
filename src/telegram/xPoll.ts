@@ -18,7 +18,6 @@ import { MAX_X_IMAGES, normalizeXHandle, xItemKey } from '../core/sources/x.js';
 import { DEFAULT_NETWORK_CONCURRENCY, mapLimit } from '../core/util/concurrency.js';
 import { markMessageSeen, recordXPollResult, type XSourceRow } from './db/postQueue.js';
 import { queueExternalPost, type QueueEntry } from './queueExternalPost.js';
-import { spoolMedia } from './mediaSpool.js';
 import type { SchedulerApi } from './publishQueue.js';
 import { fetchXTimeline, resolveXProvider, type XProvider } from './xSource.js';
 
@@ -161,21 +160,15 @@ async function captureXPost(
 		});
 	} else {
 		for (const [index, photo] of photos.entries()) {
-			const spooled = await spoolMedia(api, row.rule.notifyChatId, photo.url, 'photo');
 			items.push({
 				item: {
 					sourceMessageId: xItemKey(post.externalId, index),
 					kind: 'photo',
-					fileId: spooled?.fileId ?? null,
+					fileId: null,
 					// متن روی اولین عکس می‌نشیند (مثل خود X)
 					text: index === 0 ? text || null : null,
 					entities: null,
 					extra: { sourceUrl: photo.url, width: photo.width ?? undefined, height: photo.height ?? undefined },
-				},
-				patch: {
-					sourceUrl: photo.url,
-					width: spooled?.width ?? photo.width ?? undefined,
-					height: spooled?.height ?? photo.height ?? undefined,
 				},
 			});
 		}

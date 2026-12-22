@@ -69,7 +69,10 @@ function sniffMatches(kind: MediaKind, contentType: string, data: Uint8Array): b
 
 async function readCapped(response: Response, limit: number): Promise<Uint8Array | 'too_large'> {
 	const declared = Number(response.headers.get('content-length'));
-	if (Number.isFinite(declared) && declared > limit) return 'too_large';
+	if (Number.isFinite(declared) && declared > limit) {
+		await response.body?.cancel().catch(() => undefined);
+		return 'too_large';
+	}
 	if (!response.body) {
 		const buffer = new Uint8Array(await response.arrayBuffer());
 		return buffer.length > limit ? 'too_large' : buffer;

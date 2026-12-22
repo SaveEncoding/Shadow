@@ -12,6 +12,7 @@ import { UNCERTAIN_PUBLISH_ERROR, type PostItem, type QueuePost, type SourceRule
 import { isValidChannelUsername, publicSourceChannelId } from '../../core/schedule/publicFeed.js';
 import { xSourceChannelId } from '../../core/sources/x.js';
 import { isUnfetchableUrlError } from '../services/postPublisher.js';
+import { hasWebImages } from '../services/webImagePublish.js';
 import { DELAY_PRESETS, formatDelay, formatRemaining, formatTehran, previewSnippet, toPersianDigits } from '../../core/schedule/timing.js';
 
 const KIND_LABELS: Record<string, string> = {
@@ -211,6 +212,7 @@ export function manualCaptureText(targetTitle: string, delayMinutes: number): st
 		`📥 <b>کپی دستی</b> — ${escapeHtml(targetTitle)}`,
 		'',
 		'یک پست از هر کانالی را به همین چت <b>فوروارد</b> کن (یا خودت بفرست).',
+		'برای حفظ فایل اصلی عکس، آن را به شکل <b>فایل</b> بفرست یا فوروارد کن. عکس عادی با کیفیتی که تلگرام در اختیار بات می‌گذارد کپی می‌شود.',
 		'',
 		`پس از ${formatDelay(delayMinutes)} در کانال مقصد منتشر می‌شود.`,
 		'',
@@ -238,6 +240,7 @@ export function publicSourceText(targetTitle: string): string {
 		'• فقط پست‌های <b>تازه</b>: کانال از لحظه‌ی اتصال به بعد پایش می‌شود.',
 		'• هر دقیقه چک می‌شود؛ شاید یکی دو دقیقه تأخیر اضافه پیدا کند.',
 		'• متن و عکس و ویدیوی کوچک بله؛ فایل، ویس، استیکر و نظرسنجی نه.',
+		'• پیش‌نمایش عمومی ممکن است از فایل اصلی کوچک‌تر باشد. مدیر ربات می‌تواند بین ارسال عکس داخل پیام و ارسال به‌شکل سند جابه‌جا شود.',
 		'',
 		'<i>برای انصراف /cancel را بفرست.</i>',
 	].join('\n');
@@ -438,6 +441,10 @@ export function queuedNotificationText(post: QueuePost, channelTitle: string, no
 		'',
 		'تا قبل از انتشار می‌توانی ویرایش کنی، زمان را عوض کنی یا لغو کنی.',
 	];
+	const username = post.sourceUsername;
+	if (username && post.sourceChannelId === publicSourceChannelId(username) && hasWebImages(post)) {
+		lines.push('', '⚠️ عکس از پیش‌نمایش عمومی تلگرام است؛ ممکن است از فایل اصلی کوچک‌تر باشد.');
+	}
 	return lines.join('\n');
 }
 
@@ -535,6 +542,6 @@ export function helpText(xSources = false): string {
 		'',
 		'<b>نکته:</b> برای انتشار دقیقاً رأس یک ساعت مشخص، بعد از رسیدن پست «⏰ تغییر زمان» را بزن.',
 		'',
-		'<i>محتوا با file_id تلگرام دوباره ارسال می‌شود؛ بنابراین حذف پست از کانال مبدأ، صف را خراب نمی‌کند.</i>',
+		'<i>رسانه‌های تلگرام با file_id دوباره ارسال می‌شوند. عکس‌های وب به‌طور پیش‌فرض به شکل فایل می‌روند و تا زمان انتشار باید لینک منبع در دسترس باشد.</i>',
 	].join('\n');
 }
