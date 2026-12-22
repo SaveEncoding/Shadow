@@ -4,7 +4,7 @@ import { getChannels, getChannelByTelegramId, isUserChannelAdmin, setOfficialSuf
 import type { ChannelRow } from '../db/rows.js';
 import type { Env } from '../../types.js';
 import { Role, RoleLabel } from '../constants/roles.js';
-import { renderScreen, toast } from '../ui/render.js';
+import { prepareKeyboard, renderScreen, toast } from '../ui/render.js';
 import { errorText } from '../utils/errorInfo.js';
 import { sanitizeEntities } from '../utils/messageSuffix.js';
 import { PENDING_INPUT_TTL_SECONDS, clearPendingInput, getPendingInput, setPendingInput } from '../db/pendingInput.js';
@@ -254,7 +254,7 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 		if (role < Role.EXEC_ADMIN) {
 			return toast(ctx, 'این بخش مخصوص ادمین‌های ربات است.');
 		}
-		await renderScreen(ctx, adminHubText(role), adminHubKeyboard(role));
+		await renderScreen(ctx, adminHubText(role), adminHubKeyboard(role, ctx.chat?.type === 'private'));
 	});
 
 	// ----- Coming soon stubs -----
@@ -308,7 +308,10 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 			return;
 		}
 		const screenText = pending.type === 'suffix' ? channelSuffixHelpText(ch) : channelSkipHelpText(ch);
-		const screenKb = pending.type === 'suffix' ? channelSuffixKeyboard(pending.channelId) : channelSkipKeyboard(pending.channelId);
+		const screenKb = await prepareKeyboard(
+			ctx,
+			pending.type === 'suffix' ? channelSuffixKeyboard(pending.channelId) : channelSkipKeyboard(pending.channelId),
+		);
 
 		// Prefer editing the prompt message so the chat stays tidy.
 		if (pending.promptChatId && pending.promptMessageId) {

@@ -1,9 +1,10 @@
-import { InlineKeyboard, type Bot } from 'grammy';
+import type { Bot } from 'grammy';
 import type { Env } from '../../types.js';
 import { Role, roleLabel, isValidRole } from '../constants/roles.js';
 import { requireRole } from '../middleware/requireRole.js';
 import { UserService } from '../services/userService.js';
 import { userRoleActionsKeyboard } from '../keyboards/adminPanel.js';
+import { sectionKeyboard } from '../ui/buttonSections.js';
 import { renderScreen, toast } from '../ui/render.js';
 import { errorText } from '../utils/errorInfo.js';
 import { cronNotifyKeyboard, cronNotifyText } from '../ui/screens.js';
@@ -57,7 +58,7 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 				'فرمت: <code>/setrole &lt;telegram_id&gt; &lt;level&gt;</code>\n' +
 				'سطح‌ها: 0 عادی · 1 ویژه · 2 ادمین · 3 توسعه‌دهنده\n' +
 				'(سطح بنیان‌گذار فقط از طریق env قابل تنظیم است.)',
-			new InlineKeyboard()
+			sectionKeyboard('roles')
 				.text('📋 لیست ادمین‌ها/VIP', 'admin:list_privileged')
 				.row()
 				.text('« پنل مدیریت', 'm:ad')
@@ -71,7 +72,7 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 			return renderScreen(
 				ctx,
 				'هنوز کاربر VIP یا بالاتری ثبت نشده.',
-				new InlineKeyboard().text('« بازگشت', 'm:ad').text('🏠 منوی اصلی', 'm:h'),
+				sectionKeyboard('users').text('« بازگشت', 'm:ad').text('🏠 منوی اصلی', 'm:h'),
 			);
 		}
 		const text = rows
@@ -84,7 +85,7 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 		await renderScreen(
 			ctx,
 			`📋 <b>کاربران دارای نقش ویژه</b>\n\n${text}`,
-			new InlineKeyboard().text('« بازگشت', 'm:ad').text('🏠 منوی اصلی', 'm:h'),
+			sectionKeyboard('users').text('« بازگشت', 'm:ad').text('🏠 منوی اصلی', 'm:h'),
 		);
 	});
 
