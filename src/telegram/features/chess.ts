@@ -37,6 +37,7 @@ import {
 import type { GameState, GameStatus, Move, MoveOutcome, Position, ReplayResult } from '../../core/chess/index.js';
 import { closeGame, getActiveGame, getChessStats, saveGame, startGame } from '../db/chess.js';
 import type { StoredGame } from '../db/chess.js';
+import { sectionKeyboard } from '../ui/buttonSections.js';
 import { renderScreen, toast, toastAlert } from '../ui/render.js';
 import {
 	boardKeyboard,
@@ -254,7 +255,7 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 		const { userId } = chessContext(ctx);
 		const stats = userId ? await getChessStats(db, userId) : null;
 		if (!stats) return toast(ctx, 'آماری موجود نیست.');
-		return renderScreen(ctx, chessStatsText(stats), new InlineKeyboard().text('🔙 بازگشت', 'cg:h'));
+		return renderScreen(ctx, chessStatsText(stats), sectionKeyboard('chessstats').text('🔙 بازگشت', 'cg:h'));
 	});
 
 	bot.callbackQuery('cg:n', openHome);

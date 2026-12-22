@@ -72,6 +72,7 @@ import {
 } from '../db/postQueue.js';
 import { notifyQueued, publishOne, type SchedulerApi } from '../publishQueue.js';
 import { feedPostLink } from '../pollSources.js';
+import { sectionKeyboard } from '../ui/buttonSections.js';
 import { renderScreen, toast, toastAlert } from '../ui/render.js';
 import {
 	addSourceText,
@@ -158,7 +159,7 @@ export function postSchedulerFeature(
 	bot.command('post', openHub);
 	bot.callbackQuery('ps:h', openHub);
 	bot.callbackQuery('ps:help', async (ctx) => {
-		await renderScreen(ctx, helpText(isXSourcesEnabled(env)), undefined);
+		await renderScreen(ctx, helpText(isXSourcesEnabled(env)), sectionKeyboard('schedhelp').text('🔙 بازگشت', 'ps:h').text('🏠 منو', 'm:h'));
 	});
 
 	/** صفحه‌ی یک کانال مقصد */

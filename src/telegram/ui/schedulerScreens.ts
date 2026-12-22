@@ -1,3 +1,4 @@
+import { sectionKeyboard } from './buttonSections.js';
 /**
  * متن و کیبورد فیچر «کپی و زمان‌بندی پست».
  *
@@ -80,7 +81,7 @@ export function schedulerHomeText(channels: Array<{ title: string; pending: numb
 }
 
 export function schedulerHomeKeyboard(channels: Array<{ id: number; title: string; pending: number }>): InlineKeyboard {
-	const kb = new InlineKeyboard();
+	const kb = sectionKeyboard('schedule');
 	for (const ch of channels) {
 		const label = ch.pending > 0 ? `📅 ${ch.title} (${toPersianDigits(ch.pending)})` : `📅 ${ch.title}`;
 		kb.text(label.slice(0, 60), `ps:c:${ch.id}`).row();
@@ -147,7 +148,7 @@ export function channelScheduleText(model: ChannelScheduleModel): string {
 }
 
 export function channelScheduleKeyboard(model: ChannelScheduleModel): InlineKeyboard {
-	const kb = new InlineKeyboard();
+	const kb = sectionKeyboard('schedchan');
 
 	model.rules.forEach((rule, index) => {
 		kb.text(`⏱ تأخیر #${toPersianDigits(index + 1)}`, `ps:dp:r${rule.sourceChannelId}`)
@@ -343,7 +344,7 @@ export function queueText(posts: QueuePost[], channelTitle: string, now: number)
 }
 
 export function queueKeyboard(posts: QueuePost[], channelId: number): InlineKeyboard {
-	const kb = new InlineKeyboard();
+	const kb = sectionKeyboard('queue');
 	for (const post of posts) {
 		const snippet = previewSnippet(post.items.map((i) => i.text ?? '').join(' '), 24) || kindLabel(post.items[0]?.kind ?? 'text');
 		kb.text(`🔎 ${snippet}`.slice(0, 58), `ps:p:${post.id}`).row();

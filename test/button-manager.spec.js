@@ -1,0 +1,267 @@
+import { env } from 'cloudflare:test';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { Bot } from 'grammy';
+import { startCommand } from '../src/telegram/commands/start.js';
+import { Role } from '../src/telegram/constants/roles.js';
+import { editButtonLayout, getButtonLayout } from '../src/telegram/db/buttonLayouts.js';
+import { setSetting } from '../src/telegram/db/settings.js';
+import { buttonManagerFeature } from '../src/telegram/features/buttonManager.js';
+import { menuFeature } from '../src/telegram/features/menu.js';
+import { adminPanelFeature } from '../src/telegram/features/adminPanel.js';
+import { channelScheduleKeyboard } from '../src/telegram/ui/schedulerScreens.js';
+import { renderScreen } from '../src/telegram/ui/render.js';
+import { createScheduleTables } from './helpers/scheduleSchema.js';
+
+const db = env.my_database;
+const founder = 111;
+const developer = 222;
+const admin = 333;
+const normal = 444;
+const botInfo = { id: 999, is_bot: true, first_name: 'Shadow', username: 'shadow_test_bot' };
+let updateId = 0;
+
+function setup() {
+	const bot = new Bot('123:test', { botInfo });
+	const cfg = { my_database: db, FOUNDER_TELEGRAM_ID: String(founder) };
+	buttonManagerFeature(bot, cfg);
+	startCommand(bot, cfg);
+	menuFeature(bot, cfg);
+	adminPanelFeature(bot, cfg);
+	bot.callbackQuery('test:channel-schedule', (ctx) =>
+		renderScreen(ctx, 'Example', channelScheduleKeyboard({ channelId: -1005, rules: [], pending: 12, xSources: false })),
+	);
+	const calls = [];
+	let messageId = 40;
+	bot.api.config.use(async (_, method, payload) => {
+		const result =
+			method === 'answerCallbackQuery' ? true : { message_id: payload.message_id ?? ++messageId, text: payload.text, from: botInfo };
+		calls.push({ method, payload, result });
+		return { ok: true, result };
+	});
+	const user = (id) => ({ id, is_bot: false, first_name: 'Test' });
+	const chat = (id, type) => ({ id: type === 'private' ? id : -1001, type });
+	const tap = async (data, id = developer, type = 'private') =>
+		bot.handleUpdate({
+			update_id: ++updateId,
+			callback_query: {
+				id: `${updateId}`,
+				from: user(id),
+				chat_instance: 'test',
+				data,
+				message: { message_id: 51, date: 1_700_000_000, chat: chat(id, type), text: 'previous' },
+			},
+		});
+	const send = async (text, id = developer, reply = undefined) =>
+		bot.handleUpdate({
+			update_id: ++updateId,
+			message: {
+				message_id: ++messageId,
+				from: user(id),
+				chat: chat(id, 'private'),
+				date: 1_700_000_000,
+				text,
+				...(reply ? { reply_to_message: { ...reply, date: 1_700_000_000, chat: chat(id, 'private') } } : {}),
+				...(text.startsWith('/') ? { entities: [{ type: 'bot_command', offset: 0, length: text.split(' ')[0].length }] } : {}),
+			},
+		});
+	const latest = () => calls.findLast(({ method }) => method === 'sendMessage' || method === 'editMessageText');
+	const buttons = () => latest()?.payload.reply_markup?.inline_keyboard?.flat() ?? [];
+	const find = (data) => buttons().find((button) => button.callback_data === data);
+	const press = async (data, id = developer) => {
+		expect(find(data)).toBeDefined();
+		await tap(data, id);
+	};
+	return { tap, send, latest, find, press, buttons, calls };
+}
+
+beforeAll(async () => {
+	await db.exec('CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, role INTEGER NOT NULL);');
+	await db.exec(
+		'CREATE TABLE IF NOT EXISTS bot_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT DEFAULT (CURRENT_TIMESTAMP));',
+	);
+	await createScheduleTables(db);
+});
+
+beforeEach(async () => {
+	await db.exec('DELETE FROM bot_settings;');
+	await db.exec('DELETE FROM users;');
+	await db
+		.prepare('INSERT INTO users (id, role) VALUES (?, ?), (?, ?), (?, ?)')
+		.bind(developer, Role.DEVELOPER, admin, Role.EXEC_ADMIN, normal, Role.NORMAL)
+		.run();
+});
+
+describe('section button manager', () => {
+	it('admits founder and developer, keeps recovery separate from layouts, and denies lower roles or group mutations', async () => {
+		const ui = setup();
+		await ui.send('/buttons', founder);
+		expect(ui.find('bm:s:home')).toBeDefined();
+		await ui.tap('m:ad');
+		expect(ui.find('bm')).toBeDefined();
+		await ui.press('bm');
+		expect(ui.find('bm:s:settings')).toBeDefined();
+		await ui.send('/buttons', admin);
+		expect(ui.latest().payload.text).toContain('دسترسی کافی ندارید');
+		await ui.tap('bm:x:home:0:help', normal);
+		await ui.tap('bm:x:home:0:help', developer, 'group');
+		expect(ui.calls.findLast(({ method }) => method === 'answerCallbackQuery').payload.text).toContain('گفت‌وگوی خصوصی');
+		expect((await getButtonLayout(db, 'home')).layout.revision).toBe(0);
+		await ui.tap('bm:x:home:0:admin', founder);
+		await ui.send('/start', founder);
+		expect(ui.find('m:ad')).toBeUndefined();
+		await ui.send('/buttons', founder);
+		expect(ui.find('bm:s:home')).toBeDefined();
+	});
+
+	it('renames, hides and restores a built-in in its original position, without affecting other menus or access', async () => {
+		const ui = setup();
+		await ui.send('/buttons');
+		await ui.press('bm:s:home');
+		await ui.press('bm:b:home:help');
+		await ui.press('bm:n:home:0:help');
+		const prompt = ui.latest();
+		expect(prompt.payload.reply_markup.force_reply).toBe(true);
+		await ui.send('<راهنمای تازه>', developer, prompt.result);
+		await ui.send('/start', normal);
+		const originalOrder = ui.buttons().map((button) => button.callback_data);
+		expect(ui.find('m:hp').text).toBe('<راهنمای تازه>');
+		await ui.tap('bm:b:home:help');
+		expect(ui.latest().payload.text).toContain('&lt;راهنمای تازه&gt;');
+		await ui.press('bm:x:home:1:help');
+		await ui.send('/start', normal);
+		expect(ui.find('m:hp')).toBeUndefined();
+		await ui.tap('m:hp', normal); // legacy callback still opens the original authorized section
+		expect(ui.find('m:soon:faq')).toBeDefined();
+		expect(ui.find('m:h')).toBeDefined();
+		await ui.tap('bm:h:home');
+		expect(ui.find('bm:b:home:help').text).toBe('<راهنمای تازه>');
+		await ui.press('bm:b:home:help');
+		await ui.press('bm:r:home:2:help');
+		await ui.tap('m:h', normal);
+		expect(ui.find('m:hp').text).toBe('<راهنمای تازه>');
+		expect(ui.buttons().map((button) => button.callback_data)).toEqual(originalOrder);
+	});
+
+	it('adds, retargets, hides, and restores a shortcut while respecting destination role requirements', async () => {
+		const ui = setup();
+		await ui.tap('bm:s:settings');
+		await ui.press('bm:d:settings:0:new');
+		await ui.press('bm:t:settings:0:new:schedule');
+		await ui.send('تقویم انتشار', developer, ui.latest().result);
+		await ui.tap('m:se', normal);
+		expect(ui.find('ps:h').text).toBe('تقویم انتشار');
+		await ui.tap('bm:b:settings:a1');
+		await ui.press('bm:d:settings:1:a1');
+		await ui.press('bm:t:settings:1:a1:roles');
+		await ui.tap('m:se', developer);
+		expect(ui.find('admin:roles')).toBeUndefined();
+		await ui.tap('admin:roles', developer);
+		expect(ui.latest().payload.text).toContain('دسترسی کافی ندارید');
+		await ui.tap('m:se', founder);
+		expect(ui.find('admin:roles').text).toBe('تقویم انتشار');
+		await ui.tap('bm:b:settings:a1');
+		await ui.press('bm:x:settings:2:a1');
+		await ui.tap('m:se', founder);
+		expect(ui.find('admin:roles')).toBeUndefined();
+		await ui.tap('bm:h:settings');
+		await ui.press('bm:b:settings:a1');
+		await ui.press('bm:r:settings:3:a1');
+		await ui.tap('m:se', founder);
+		expect(ui.find('admin:roles').text).toBe('تقویم انتشار');
+	});
+
+	it('rejects stale, unrelated, expired or deauthorized prompt replies and rejects multiline labels', async () => {
+		const ui = setup();
+		await ui.tap('bm:n:home:0:help');
+		const prompt = ui.latest().result;
+		await ui.send('not a reply');
+		await ui.send('line 1\nline 2', developer, prompt);
+		expect(ui.latest().payload.text).toContain('۴۰ نویسه');
+		await ui.tap('bm:x:home:0:stats', founder);
+		await ui.send('stale edit', developer, prompt);
+		expect(ui.latest().payload.text).toContain('تغییر ذخیره نشد');
+		await ui.tap('bm:n:home:1:help');
+		const expired = ui.latest().result;
+		await setSetting(
+			db,
+			`button_layout_prompt_v1:${developer}`,
+			JSON.stringify({
+				messageId: expired.message_id,
+				expiresAt: Date.now() - 1,
+				section: 'home',
+				revision: 1,
+				edit: { type: 'rename', id: 'help' },
+			}),
+		);
+		await ui.send('expired', developer, expired);
+		expect(ui.latest().payload.text).toContain('منقضی');
+		await ui.tap('bm:n:home:1:help');
+		const active = ui.latest().result;
+		await db.prepare('UPDATE users SET role = ? WHERE id = ?').bind(Role.EXEC_ADMIN, developer).run();
+		await ui.send('no power', developer, active);
+		expect(ui.latest().payload.text).toContain('دسترسی کافی ندارید');
+		expect((await getButtonLayout(db, 'home')).layout).toEqual({ revision: 1, builtIn: { stats: { hidden: true } }, custom: [] });
+	});
+
+	it('does not switch on disabled contextual controls and keeps live values and fixed navigation', async () => {
+		const ui = setup();
+		await editButtonLayout(db, 'schedchan', 0, { type: 'rename', id: 'x', label: 'توییتر' });
+		await editButtonLayout(db, 'schedchan', 1, { type: 'rename', id: 'queue', label: 'در انتظار' });
+		await editButtonLayout(db, 'schedchan', 2, { type: 'visibility', id: 'manual', hidden: true });
+		await ui.tap('test:channel-schedule');
+		expect(ui.find('ps:xsrc:-1005')).toBeUndefined();
+		expect(ui.find('ps:man:-1005')).toBeUndefined();
+		expect(ui.find('ps:q:-1005').text).toBe('در انتظار (۱۲)');
+		expect(ui.find('m:h')).toBeDefined();
+		expect(await editButtonLayout(db, 'schedchan', 3, { type: 'visibility', id: 'home', hidden: true })).toBe('invalid');
+	});
+
+	it('rejects unsupported targets and enforces one write when two editors submit the same revision', async () => {
+		const ui = setup();
+		await ui.tap('bm:t:home:0:new:unregistered');
+		expect(ui.calls.at(-1).payload.text).toContain('مقصد نامعتبر');
+		const results = await Promise.all([
+			editButtonLayout(db, 'home', 0, { type: 'rename', id: 'help', label: 'اول' }),
+			editButtonLayout(db, 'home', 0, { type: 'rename', id: 'stats', label: 'دوم' }),
+		]);
+		expect([...results].sort()).toEqual(['saved', 'stale']);
+		const { layout } = await getButtonLayout(db, 'home');
+		expect(layout.revision).toBe(1);
+		expect(Object.keys(layout.builtIn)).toHaveLength(1);
+		const updated = await Promise.all([
+			editButtonLayout(db, 'home', 1, { type: 'rename', id: 'chess', label: 'بازی' }),
+			editButtonLayout(db, 'home', 1, { type: 'rename', id: 'settings', label: 'تنظیم' }),
+		]);
+		expect([...updated].sort()).toEqual(['saved', 'stale']);
+		expect(Object.keys((await getButtonLayout(db, 'home')).layout.builtIn)).toHaveLength(2);
+	});
+
+	it('keeps hidden shortcuts when the visible limit is reached and pages through the hidden list', async () => {
+		const ui = setup();
+		let revision = 0;
+		for (let i = 0; i < 9; i++) {
+			expect(await editButtonLayout(db, 'support', revision++, { type: 'add', label: `میان‌بر ${i}`, destination: 'home' })).toBe('saved');
+			const id = `a${revision}`;
+			expect(await editButtonLayout(db, 'support', revision++, { type: 'visibility', id, hidden: true })).toBe('saved');
+		}
+		await ui.tap('bm:h:support');
+		expect(ui.find('bm:b:support:a17')).toBeUndefined();
+		await ui.press('bm:h:support:1');
+		expect(ui.find('bm:b:support:a17').text).toBe('میان‌بر 8');
+		for (let i = 0; i < 8; i++) {
+			expect(await editButtonLayout(db, 'support', revision++, { type: 'add', label: `دکمه ${i}`, destination: 'home' })).toBe('saved');
+		}
+		expect(await editButtonLayout(db, 'support', revision, { type: 'visibility', id: 'a17', hidden: false })).toBe('full');
+		const { layout } = await getButtonLayout(db, 'support');
+		expect(layout.custom.filter((button) => button.hidden)).toHaveLength(9);
+		expect(layout.custom.filter((button) => !button.hidden)).toHaveLength(8);
+	});
+
+	it('returns the default keyboard when a settings row cannot be decoded', async () => {
+		const ui = setup();
+		await setSetting(db, 'button_layout_v1:settings', '{');
+		await ui.tap('m:se', normal);
+		expect(ui.find('m:soon:lang')).toBeDefined();
+		expect(ui.find('m:h')).toBeDefined();
+	});
+});

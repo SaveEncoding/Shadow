@@ -2,6 +2,7 @@ import type { Bot } from 'grammy';
 import { UserService } from '../services/userService.js';
 import { Role } from '../constants/roles.js';
 import { homeText, homeKeyboard } from '../ui/screens.js';
+import { renderScreen } from '../ui/render.js';
 import type { Env } from '../../types.js';
 
 /**
@@ -20,10 +21,6 @@ export function startCommand(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_T
 			console.error('[startCommand] role lookup failed:', err);
 		}
 
-		await ctx.reply(homeText(role), {
-			parse_mode: 'HTML',
-			reply_markup: homeKeyboard(role),
-			link_preview_options: { is_disabled: true },
-		});
+		await renderScreen(ctx, homeText(role), homeKeyboard(role));
 	});
 }

@@ -5,6 +5,15 @@
 
 import type { Context, InlineKeyboard } from 'grammy';
 import { errorText } from '../utils/errorInfo.js';
+declare module 'grammy' {
+	interface Context {
+		decorateSectionKeyboard?: (keyboard: InlineKeyboard) => Promise<InlineKeyboard>;
+	}
+}
+
+export async function prepareKeyboard(ctx: Context, keyboard: InlineKeyboard): Promise<InlineKeyboard> {
+	return ctx.decorateSectionKeyboard ? ctx.decorateSectionKeyboard(keyboard) : keyboard;
+}
 
 /** همان گزینه‌هایی که هر دو مسیر edit/reply نیاز دارند */
 function screenOptions(keyboard: InlineKeyboard | null) {
@@ -20,7 +29,7 @@ export async function renderScreen(
 	text: string,
 	keyboard: InlineKeyboard | null = null,
 ): Promise<{ edited: boolean; unchanged?: boolean }> {
-	const opts = screenOptions(keyboard);
+	const opts = screenOptions(keyboard ? await prepareKeyboard(ctx, keyboard) : null);
 
 	if (ctx.callbackQuery) {
 		try {
