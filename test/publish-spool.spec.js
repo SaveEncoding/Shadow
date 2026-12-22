@@ -19,7 +19,7 @@ const NOW = 1_800_000_000;
 const TARGET = -1001234567890;
 const SOURCE = publicSourceChannelId('source_chan');
 const ADMIN_CHAT = 555;
-const CDN = 'https://cdn4.telegram-cdn.org/file/abc123.jpg?sig=fake-signature';
+const CDN = 'https://cdn4.telegram-cdn.org/file/abc123.mp4?sig=fake-signature';
 
 /** کلاینتی که فقط برای ارسال به چت ادمین `file_id` می‌دهد (نقشِ اسپول) */
 class SpoolApi {
@@ -34,27 +34,22 @@ class SpoolApi {
 		this.calls.push({ method, args });
 	}
 
-	async sendPhoto(chatId, photo) {
-		this._record('sendPhoto', [chatId, photo]);
+	async sendVideo(chatId, video) {
+		this._record('sendVideo', [chatId, video]);
 		if (chatId === ADMIN_CHAT) {
 			if (this.spoolFails) {
 				const err = new Error(`Bad Request: failed to get HTTP URL content ${CDN}`);
 				err.error_code = 400;
 				throw err;
 			}
-			return { message_id: ++this.nextId, photo: [{ file_id: 'file-from-spool', width: 800, height: 600 }] };
+			return { message_id: ++this.nextId, video: { file_id: 'file-from-spool', width: 800, height: 600 } };
 		}
 		if (this.publishFails) {
 			const err = new Error(this.publishFails);
 			err.error_code = 400;
 			throw err;
 		}
-		return { message_id: ++this.nextId, photo: [{ file_id: 'x', width: 1, height: 1 }] };
-	}
-
-	async sendVideo(chatId, video) {
-		this._record('sendVideo', [chatId, video]);
-		return { message_id: ++this.nextId, video: { file_id: 'video-from-spool' } };
+		return { message_id: ++this.nextId, video: { file_id: 'x', width: 1, height: 1 } };
 	}
 
 	async sendMessage(chatId, text) {
@@ -100,7 +95,7 @@ async function queueUrlOnlyPost() {
 		id,
 		{
 			sourceMessageId: feedItemKey(11, 0),
-			kind: 'photo',
+			kind: 'video',
 			fileId: null,
 			text: 'private-caption',
 			entities: null,
@@ -135,7 +130,7 @@ describe('re-spooling right before publish', () => {
 
 		expect(result.status).toBe('published');
 		// ارسالِ نهایی به کانال با file_id است، نه با لینک
-		const toChannel = api.calls.filter((c) => c.method === 'sendPhoto' && c.args[0] === TARGET);
+		const toChannel = api.calls.filter((c) => c.method === 'sendVideo' && c.args[0] === TARGET);
 		expect(toChannel).toHaveLength(1);
 		expect(toChannel[0].args[1]).toBe('file-from-spool');
 		// پیام موقتِ اسپول پاک شده است
@@ -153,18 +148,20 @@ describe('re-spooling right before publish', () => {
 		const attemptAt = NOW + 10;
 		const failureAt = NOW + 75;
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(attemptAt * 1000);
-		const sendPhoto = api.sendPhoto.bind(api);
-		vi.spyOn(api, 'sendPhoto').mockImplementation((chatId, photo) => {
+		const sendVideo = api.sendVideo.bind(api);
+		vi.spyOn(api, 'sendVideo').mockImplementation((chatId, video) => {
 			if (chatId === TARGET) clock.mockReturnValue(failureAt * 1000);
-			return sendPhoto(chatId, photo);
+			return sendVideo(chatId, video);
 		});
 		try {
-			expect(await publishOne(api, env.my_database, postId, attemptAt)).toEqual({ ok: false, status: 'failed' });
+			expect(
+				await publishOne(api, env.my_database, postId, attemptAt, { fetchImpl: async () => new Response('', { status: 403 }) }),
+			).toEqual({ ok: false, status: 'failed' });
 		} finally {
 			clock.mockRestore();
 		}
 
-		const toChannel = api.calls.filter((c) => c.method === 'sendPhoto' && c.args[0] === TARGET);
+		const toChannel = api.calls.filter((c) => c.method === 'sendVideo' && c.args[0] === TARGET);
 		expect(toChannel[0].args[1]).toBe(CDN);
 		const notices = api.calls.filter((c) => c.method === 'sendMessage');
 		expect(notices).toHaveLength(1);
@@ -192,7 +189,7 @@ describe('mediaFetchHint', () => {
 
 	it('reports the item count and failed spool attempt without including URLs or raw error text', () => {
 		const hint = mediaFetchHint(
-			post([{ kind: 'photo', fileId: null, extra: { sourceUrl: CDN } }]),
+			post([{ kind: 'video', fileId: null, extra: { sourceUrl: CDN } }]),
 			'Bad Request: failed to get HTTP URL content',
 			`Bad Request: failed to get HTTP URL content ${CDN}`,
 		);
@@ -204,11 +201,11 @@ describe('mediaFetchHint', () => {
 
 	it('stays silent when the error is not about fetching', () => {
 		expect(
-			mediaFetchHint(post([{ kind: 'photo', fileId: null, extra: { sourceUrl: CDN } }]), 'Forbidden: bot is not a member', null),
+			mediaFetchHint(post([{ kind: 'video', fileId: null, extra: { sourceUrl: CDN } }]), 'Forbidden: bot is not a member', null),
 		).toBeNull();
 	});
 
 	it('stays silent when every item has a file_id', () => {
-		expect(mediaFetchHint(post([{ kind: 'photo', fileId: 'f1', extra: null }]), 'failed to get HTTP URL content', null)).toBeNull();
+		expect(mediaFetchHint(post([{ kind: 'video', fileId: 'f1', extra: null }]), 'failed to get HTTP URL content', null)).toBeNull();
 	});
 });

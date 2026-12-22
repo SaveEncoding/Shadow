@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { env } from 'cloudflare:test';
+import { InputFile } from 'grammy';
 import { pollDueSources, pollOneSource, shouldPoll, MAX_POLL_FAILURES } from '../src/telegram/pollSources.js';
 import {
 	getPollSource,
@@ -33,20 +34,6 @@ class FakeApi {
 	async _send(method, args) {
 		this.calls.push({ method, args });
 		if (method === 'sendMediaGroup') return args[1].map(() => ({ message_id: 1 }));
-		if (method === 'sendPhoto') {
-			if (this.failSpool) {
-				const err = new Error('Bad Request: wrong file identifier');
-				err.error_code = 400;
-				throw err;
-			}
-			return {
-				message_id: 700,
-				photo: [
-					{ file_id: 'small', width: 90, height: 90 },
-					{ file_id: 'spooled-photo', width: 800, height: 400 },
-				],
-			};
-		}
 		if (method === 'sendVideo') {
 			if (this.failSpool) throw new Error('Bad Request: failed to get HTTP URL content');
 			return { message_id: 701, video: { file_id: 'spooled-video', width: 640, height: 360 } };
@@ -240,7 +227,7 @@ describe('pollOneSource', () => {
 		expect((await getPollSource(env.my_database, source.ruleId)).cursorMessageId).toBe(21);
 	});
 
-	it('takes a photo, spools a durable file_id and deletes the temporary message', async () => {
+	it('spools video-only posts as before and deletes the temporary message', async () => {
 		await addPublicRule();
 		await setCursor(20);
 		feedPosts = [
@@ -248,7 +235,7 @@ describe('pollOneSource', () => {
 				channel: USERNAME,
 				id: 21,
 				html: 'عکس با کپشن',
-				media: [{ kind: 'photo', url: 'https://cdn.example/one.jpg' }],
+				media: [{ kind: 'video', url: 'https://cdn.example/one.mp4' }],
 			},
 		];
 
@@ -256,20 +243,19 @@ describe('pollOneSource', () => {
 		await pollOneSource({ db: env.my_database, api, now: NOW, fetchImpl: fakeFetch }, source);
 
 		const [post] = await listPendingPosts(env.my_database, TARGET);
-		expect(post.items[0].kind).toBe('photo');
-		expect(post.items[0].fileId).toBe('spooled-photo'); // از تلگرام گرفته شده
+		expect(post.items[0].kind).toBe('video');
+		expect(post.items[0].fileId).toBe('spooled-video'); // از تلگرام گرفته شده
 		expect(post.items[0].text).toBe('عکس با کپشن');
-		expect(post.items[0].extra).toMatchObject({ sourceUrl: 'https://cdn.example/one.jpg', width: 800, height: 400 });
+		expect(post.items[0].extra).toMatchObject({ sourceUrl: 'https://cdn.example/one.mp4', width: 640, height: 360 });
 
 		// پیام موقت در چت ادمین پاک شده است
 		const deleted = api.calls.find((c) => c.method === 'deleteMessage');
-		expect(deleted.args).toEqual([ADMIN_CHAT, 700]);
+		expect(deleted.args).toEqual([ADMIN_CHAT, 701]);
 	});
 
-	it('falls back to the web URL when the file cannot be spooled', async () => {
+	it('queues a web photo by URL without a compressed spool and warns about the preview', async () => {
 		await addPublicRule();
 		await setCursor(30);
-		api.failSpool = true;
 		feedPosts = [{ channel: USERNAME, id: 31, media: [{ kind: 'photo', url: 'https://cdn.example/two.jpg' }] }];
 
 		const [source] = await activeSources();
@@ -279,6 +265,8 @@ describe('pollOneSource', () => {
 		const [post] = await listPendingPosts(env.my_database, TARGET);
 		expect(post.items[0].fileId).toBeNull();
 		expect(post.items[0].extra).toMatchObject({ sourceUrl: 'https://cdn.example/two.jpg' });
+		expect(api.calls.map((c) => c.method)).toEqual(['sendMessage']);
+		expect(api.adminSends()[0].args[1]).toContain('ممکن است از فایل اصلی کوچک‌تر باشد');
 	});
 
 	it('keeps album items together in one post', async () => {
@@ -346,7 +334,7 @@ describe('pollOneSource', () => {
 });
 
 describe('from web preview to the channel', () => {
-	it('publishes the polled post with the spooled file_id at the scheduled time', async () => {
+	it('publishes the polled post as an unchanged file at the scheduled time', async () => {
 		await addPublicRule({ delayMinutes: 15 });
 		await setCursor(80);
 		feedPosts = [
@@ -354,7 +342,7 @@ describe('from web preview to the channel', () => {
 				channel: USERNAME,
 				id: 81,
 				html: 'خبر <b>مهم</b>',
-				media: [{ kind: 'photo', url: 'https://cdn.example/live.jpg' }],
+				media: [{ kind: 'photo', url: 'https://cdn1.telesco.pe/file/live.jpg' }],
 			},
 		];
 
@@ -369,34 +357,28 @@ describe('from web preview to the channel', () => {
 		await publishDuePosts(env, { api, now: NOW + 60, fetchImpl: async () => new Response(feedPage([]), { status: 200 }) });
 		expect(api.calls.filter((c) => c.args?.[0] === TARGET)).toHaveLength(0);
 
-		// در زمان مقرر، با file_id پایدار (نه URL) ارسال می‌شود
+		// At the scheduled time, send the exact source bytes as a document.
 		api.calls = [];
-		await publishDuePosts(env, { api, now: NOW + 15 * 60, fetchImpl: async () => new Response(feedPage([]), { status: 200 }) });
+		const bytes = Uint8Array.of(255, 216, 255, 224, 1, 2, 3);
+		await publishDuePosts(env, {
+			api,
+			now: NOW + 15 * 60,
+			fetchImpl: async (url) =>
+				url === 'https://cdn1.telesco.pe/file/live.jpg'
+					? new Response(bytes, { headers: { 'content-type': 'image/jpeg' } })
+					: new Response(feedPage([])),
+		});
 
-		const sent = api.calls.find((c) => c.method === 'sendPhoto' && c.args[0] === TARGET);
+		const sent = api.calls.find((c) => c.method === 'sendDocument' && c.args[0] === TARGET);
 		expect(sent).toBeTruthy();
-		expect(sent.args[1]).toBe('spooled-photo');
+		expect(sent.args[1]).toBeInstanceOf(InputFile);
+		expect(await sent.args[1].toRaw()).toEqual(bytes);
+		expect(api.calls.filter((c) => c.args?.[0] === TARGET).map((c) => c.method)).toEqual(['sendDocument']);
 		expect(sent.args[2].caption).toBe('خبر مهم');
 		expect(sent.args[2].caption_entities).toEqual([{ type: 'bold', offset: 4, length: 3 }]);
 
 		const post = await getPost(env.my_database, queued.id);
 		expect(post.status).toBe('published');
-	});
-
-	it('publishes with the web URL when the file could not be spooled', async () => {
-		await addPublicRule({ delayMinutes: 1 });
-		await setCursor(90);
-		api.failSpool = true;
-		feedPosts = [{ channel: USERNAME, id: 91, html: 'فقط عکس', media: [{ kind: 'photo', url: 'https://cdn.example/x.jpg' }] }];
-
-		const [source] = await activeSources();
-		await pollDueSources(env, { api, now: NOW, fetchImpl: fakeFetch, sources: [source] });
-
-		api.calls = [];
-		await publishDuePosts(env, { api, now: NOW + 60, fetchImpl: async () => new Response(feedPage([]), { status: 200 }) });
-
-		const sent = api.calls.find((c) => c.method === 'sendPhoto' && c.args[0] === TARGET);
-		expect(sent.args[1]).toBe('https://cdn.example/x.jpg');
 	});
 });
 

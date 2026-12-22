@@ -16,6 +16,7 @@ const URL1 = 'https://cdn1.telesco.pe/file/one-secret-sig.jpg';
 const URL2 = 'https://cdn4.telesco.pe/file/two-secret-sig.jpg';
 
 const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+const MP4 = Uint8Array.of(0, 0, 0, 20, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 1);
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
 function respond(body, { status = 200, type = 'image/jpeg', headers = {} } = {}) {
@@ -183,7 +184,7 @@ async function queueAlbum(items) {
 			id,
 			{
 				sourceMessageId: feedItemKey(11, index),
-				kind: 'photo',
+				kind: 'video',
 				fileId: item.fileId ?? null,
 				text: index === 0 ? 'cap' : null,
 				entities: null,
@@ -214,7 +215,7 @@ describe('upload fallback in publishOne', () => {
 	it('uploads the downloaded files in album order when Telegram cannot fetch the links', async () => {
 		const id = await queueAlbum([{ url: URL1 }, { url: URL2 }]);
 		const api = new UploadApi();
-		const fetchImpl = vi.fn(async (url) => respond(url === URL1 ? JPEG : Uint8Array.from([...JPEG, 1])));
+		const fetchImpl = vi.fn(async (url) => respond(url === URL1 ? MP4 : Uint8Array.from([...MP4, 1]), { type: 'video/mp4' }));
 
 		expect(await publishOne(api, env.my_database, id, NOW + 10, { fetchImpl })).toEqual({ ok: true, status: 'published' });
 
@@ -230,7 +231,7 @@ describe('upload fallback in publishOne', () => {
 	it('keeps existing file_ids in place when only some items are link-only', async () => {
 		const id = await queueAlbum([{ fileId: 'existing-file-id' }, { url: URL2 }]);
 		const api = new UploadApi();
-		const fetchImpl = vi.fn(async () => respond(JPEG));
+		const fetchImpl = vi.fn(async () => respond(MP4, { type: 'video/mp4' }));
 
 		expect((await publishOne(api, env.my_database, id, NOW + 10, { fetchImpl })).status).toBe('published');
 		const uploaded = api.groupCalls().at(-1).args[1];
@@ -251,7 +252,7 @@ describe('upload fallback in publishOne', () => {
 	it('reports the failing item and HTTP status, without links, and sends nothing partial', async () => {
 		const id = await queueAlbum([{ url: URL1 }, { url: URL2 }]);
 		const api = new UploadApi();
-		const fetchImpl = vi.fn(async (url) => (url === URL1 ? respond(JPEG) : respond('no', { status: 403 })));
+		const fetchImpl = vi.fn(async (url) => (url === URL1 ? respond(MP4, { type: 'video/mp4' }) : respond('no', { status: 403 })));
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		try {
 			expect(await publishOne(api, env.my_database, id, NOW + 10, { fetchImpl })).toEqual({ ok: false, status: 'failed' });
@@ -272,7 +273,7 @@ describe('upload fallback in publishOne', () => {
 	it('does not auto-retry or resend when the upload outcome is unknown', async () => {
 		const id = await queueAlbum([{ url: URL1 }, { url: URL2 }]);
 		const api = new UploadApi({ groupUploadError: new Error('network lost') });
-		const fetchImpl = vi.fn(async () => respond(JPEG));
+		const fetchImpl = vi.fn(async () => respond(MP4, { type: 'video/mp4' }));
 
 		expect(await publishOne(api, env.my_database, id, NOW + 10, { fetchImpl })).toEqual({ ok: false, status: 'failed' });
 		expect(api.groupCalls()).toHaveLength(2);
@@ -299,7 +300,7 @@ describe('upload fallback in publishOne', () => {
 	it('does not download links from untrusted hosts', async () => {
 		const id = await queueAlbum([{ url: 'https://evil.example/a.jpg' }, { url: URL2 }]);
 		const api = new UploadApi();
-		const fetchImpl = vi.fn(async () => respond(JPEG));
+		const fetchImpl = vi.fn(async () => respond(MP4, { type: 'video/mp4' }));
 		expect((await publishOne(api, env.my_database, id, NOW + 10, { fetchImpl })).status).toBe('failed');
 		expect(fetchImpl).not.toHaveBeenCalledWith('https://evil.example/a.jpg', expect.anything());
 		expect(api.notices().at(-1)).toContain('آیتم ۱');

@@ -4,6 +4,7 @@ import { createBot, executionCtxStorage } from '../src/telegram/bot.js';
 import { postSchedulerFeature } from '../src/telegram/features/postScheduler.js';
 import { channelSuffixFeature } from '../src/telegram/features/channelSuffix.js';
 import { publishDuePosts } from '../src/telegram/publishQueue.js';
+import { setWebImageMode } from '../src/telegram/db/settings.js';
 import { ALBUM_GRACE_SECONDS } from '../src/core/schedule/timing.js';
 import {
 	findCaptureSession,
@@ -362,6 +363,24 @@ describe('capturing channel posts', () => {
 		expect(channelMessages()).toHaveLength(0);
 	});
 
+	it('republishes the best source-channel photo by file ID rather than uploading a preview', async () => {
+		const bot = await addSourceRule();
+		const update = channelPostUpdate({ text: '' });
+		Object.assign(update.channel_post, {
+			photo: [
+				{ file_id: 'source-largest', width: 2560, height: 1600 },
+				{ file_id: 'source-preview', width: 640, height: 400 },
+			],
+			caption: 'source caption',
+		});
+		await dispatch(bot, update);
+		const post = await env.my_database.prepare('SELECT id, publish_at FROM post_queue').first();
+		await publishDuePosts(env, { api: bot.api, now: post.publish_at });
+		const sent = calls.filter((c) => c.payload?.chat_id === TARGET && c.method.startsWith('send'));
+		expect(sent.map((c) => c.method)).toEqual(['sendPhoto']);
+		expect(sent[0].payload).toMatchObject({ photo: 'source-largest', caption: 'source caption' });
+	});
+
 	it('surfaces a handler error to bot.catch instead of swallowing it', async () => {
 		// شرط: خطای داخل هندلر باید از زنجیره بیرون بیاید (تا `handleTelegramUpdate`
 		// آن را لاگ و به ادمین گزارش کند)، نه اینکه با `return next()` در finally بلعیده شود.
@@ -713,7 +732,10 @@ describe('manual copy', () => {
 		delete update.message.text;
 		Object.assign(update.message, {
 			media_group_id: group,
-			photo: [{ file_id: `photo-${messageId}`, width: 1, height: 1 }],
+			photo: [
+				{ file_id: `photo-${messageId}`, width: 2000, height: 1600 },
+				{ file_id: `preview-${messageId}`, width: 400, height: 320 },
+			],
 			caption,
 			caption_entities: caption ? [{ type: 'bold', offset: 0, length: caption.length }] : undefined,
 			...options,
@@ -786,6 +808,23 @@ describe('manual copy', () => {
 		expect((await getPost(env.my_database, row.id)).status).toBe('failed');
 		expect(calls.filter((c) => c.payload?.chat_id === TARGET && ['sendPhoto', 'sendMediaGroup'].includes(c.method))).toHaveLength(0);
 		expect(allTexts().at(-1)).toContain('از آلبوم فقط یک آیتم دریافت شد');
+	});
+
+	it('keeps a forwarded original file unchanged even when web images are set to inline', async () => {
+		await setWebImageMode(env.my_database, 'inline');
+		const bot = await setupBot();
+		await dispatch(bot, callbackUpdate(`ps:man:${TARGET}`));
+		const update = forwardedUpdate({ text: '' });
+		Object.assign(update.message, {
+			document: { file_id: 'original-image-file', file_name: 'original.png', mime_type: 'image/png' },
+			caption: 'full quality file',
+		});
+		await dispatch(bot, update);
+		const post = await env.my_database.prepare('SELECT id, publish_at FROM post_queue').first();
+		await publishDuePosts(env, { api: bot.api, now: post.publish_at });
+		const sent = calls.filter((c) => c.payload?.chat_id === TARGET && c.method.startsWith('send'));
+		expect(sent.map((c) => c.method)).toEqual(['sendDocument']);
+		expect(sent[0].payload).toMatchObject({ document: 'original-image-file', caption: 'full quality file' });
 	});
 
 	it('queues a forwarded post into the target channel', async () => {
