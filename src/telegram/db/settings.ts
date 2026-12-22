@@ -70,3 +70,15 @@ export async function setErrorLogChatId(db: D1Database, chatId: number | string,
 	await setSetting(db, SETTING_ERROR_LOG_CHAT_ID, String(chatId));
 	await setSetting(db, SETTING_ERROR_LOG_THREAD_ID, threadId === null || threadId === undefined ? '' : String(threadId));
 }
+
+const WEB_IMAGE_MODE_KEY = 'web_image_publish_mode';
+export type WebImageMode = 'document' | 'inline';
+
+/** Old installations without a setting use documents to avoid recompression. */
+export async function getWebImageMode(db: D1Database): Promise<WebImageMode> {
+	return (await getSetting(db, WEB_IMAGE_MODE_KEY)) === 'inline' ? 'inline' : 'document';
+}
+
+export async function setWebImageMode(db: D1Database, mode: WebImageMode): Promise<void> {
+	await setSetting(db, WEB_IMAGE_MODE_KEY, mode);
+}
