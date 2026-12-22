@@ -1,13 +1,14 @@
-import type { Bot } from 'grammy';
+import type { Bot, Context, NextFunction } from 'grammy';
 import type { Env } from '../../types.js';
 import { Role, roleLabel, isValidRole } from '../constants/roles.js';
 import { requireRole } from '../middleware/requireRole.js';
 import { UserService } from '../services/userService.js';
 import { userRoleActionsKeyboard } from '../keyboards/adminPanel.js';
 import { sectionKeyboard } from '../ui/buttonSections.js';
-import { renderScreen, toast } from '../ui/render.js';
+import { renderScreen, toast, toastAlert } from '../ui/render.js';
 import { errorText } from '../utils/errorInfo.js';
-import { cronNotifyKeyboard, cronNotifyText } from '../ui/screens.js';
+import { cronNotifyKeyboard, cronNotifyText, webImageModeKeyboard, webImageModeText } from '../ui/screens.js';
+import { getWebImageMode, setWebImageMode } from '../db/settings.js';
 import { getCronNotifyState, setCronNotifyFlag } from '../db/cronNotify.js';
 import { cronNotifyFlag, isCronNotifyTarget, withCronNotifyFlag } from '../../core/settings/cronNotify.js';
 
@@ -22,6 +23,28 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 	const needFounder = requireRole(Role.FOUNDER, env);
 
 	// Menu entry points (panel/stats/settings/help) live in features/menu.js
+
+	// Both buttons select an explicit state so an old screen or repeat click can't
+	// invert someone else's settings. Recheck the role on every request.
+	const needDeveloper = requireRole(Role.DEVELOPER, env);
+	const privateDeveloper = (ctx: Context, next: NextFunction) =>
+		needDeveloper(ctx, async () => {
+			if (ctx.userRole !== Role.DEVELOPER && ctx.userRole !== Role.FOUNDER) return toastAlert(ctx, '⛔ دسترسی کافی ندارید.');
+			if (ctx.chat?.type !== 'private') return toastAlert(ctx, 'این تنظیم فقط در چت خصوصی در دسترس است.');
+			return next();
+		});
+
+	bot.callbackQuery('admin:webimage', privateDeveloper, async (ctx) => {
+		const mode = await getWebImageMode(env.my_database);
+		await renderScreen(ctx, webImageModeText(mode), webImageModeKeyboard(mode));
+	});
+
+	bot.callbackQuery(/^admin:webimage:set:(document|inline)$/, privateDeveloper, async (ctx) => {
+		const mode = ctx.match[1];
+		if (mode !== 'document' && mode !== 'inline') return;
+		await setWebImageMode(env.my_database, mode);
+		await renderScreen(ctx, webImageModeText(mode), webImageModeKeyboard(mode));
+	});
 
 	// --- اعلان‌های خودکار کرون (فقط پیام، نه خودِ کرون) ---
 	// چرا در پنل مدیریت و نه تنظیمات کاربر؟ چون این یک تنظیم سراسریِ ربات است و
