@@ -1,3 +1,4 @@
+import { sectionKeyboard } from './buttonSections.js';
 /**
  * صفحه‌های شطرنج: متن و کیبورد.
  *
@@ -219,7 +220,7 @@ export function chessHomeText({ stats, activeGame }: { stats?: ChessStatsLike | 
 
 /** کیبورد خانه‌ی شطرنج */
 export function chessHomeKeyboard({ activeGame }: { activeGame?: { game: GameRecord } | null } = {}): InlineKeyboard {
-	const kb = new InlineKeyboard();
+	const kb = sectionKeyboard('chess');
 	if (activeGame) kb.text('▶️ ادامه‌ی بازی', 'cg:resume').row();
 	kb.text(`${LEVEL_ICONS[1]} ${ENGINE_LEVELS[1]!.label}`, 'cg:l:1')
 		.text(`${LEVEL_ICONS[2]} ${ENGINE_LEVELS[2]!.label}`, 'cg:l:2')

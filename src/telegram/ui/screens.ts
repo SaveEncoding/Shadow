@@ -1,3 +1,4 @@
+import { sectionKeyboard } from './buttonSections.js';
 import { InlineKeyboard } from 'grammy';
 import { escapeHtml } from '../../core/text/escape.js';
 import { CRON_NOTIFY_KEYS, isCronNotifyEnabled, type CronNotifyKey, type CronNotifyState } from '../../core/settings/cronNotify.js';
@@ -42,7 +43,7 @@ export function homeText(userRole: number = Role.NORMAL): string {
 }
 
 export function homeKeyboard(userRole: number = Role.NORMAL): InlineKeyboard {
-	const kb = new InlineKeyboard()
+	const kb = sectionKeyboard('home')
 		.text('➕ ثبت کانال', 'm:a')
 		.text('📋 کانال‌های من', 'm:l')
 		.row()
@@ -77,7 +78,7 @@ export function addChannelText(): string {
 }
 
 export function addChannelKeyboard(): InlineKeyboard {
-	return new InlineKeyboard().text('🏠 منوی اصلی', 'm:h');
+	return sectionKeyboard('add').text('🏠 منوی اصلی', 'm:h');
 }
 
 export function channelsListText(channels: readonly ChannelLike[], userId: number): string {
@@ -96,7 +97,7 @@ export function channelsListText(channels: readonly ChannelLike[], userId: numbe
 }
 
 export function channelsListKeyboard(channels: readonly ChannelLike[]): InlineKeyboard {
-	const kb = new InlineKeyboard();
+	const kb = sectionKeyboard('channels');
 	for (const ch of channels) {
 		const label = truncate(ch.title || String(ch.channel_id), 28);
 		kb.text(label, `m:c:${ch.channel_id}`).row();
@@ -123,7 +124,7 @@ export function channelDetailText(ch: ChannelLike, userId: number): string {
 }
 
 export function channelDetailKeyboard(channelId: number | string): InlineKeyboard {
-	return new InlineKeyboard()
+	return sectionKeyboard('channel')
 		.text('✍️ پسوند رسمی', `m:cs:${channelId}`)
 		.text('⏭ مارکر رد', `m:sk:${channelId}`)
 		.row()
@@ -157,7 +158,7 @@ export function channelSuffixHelpText(ch: ChannelLike): string {
 }
 
 export function channelSuffixKeyboard(channelId: number | string): InlineKeyboard {
-	return new InlineKeyboard()
+	return sectionKeyboard('suffix')
 		.text('✏️ تنظیم پسوند', `m:cs:set:${channelId}`)
 		.text('🗑 پاک کردن', `m:cs:clr:${channelId}`)
 		.row()
@@ -176,7 +177,7 @@ export function channelSkipHelpText(ch: ChannelLike): string {
 }
 
 export function channelSkipKeyboard(channelId: number | string): InlineKeyboard {
-	return new InlineKeyboard()
+	return sectionKeyboard('skip')
 		.text('✏️ تنظیم مارکر', `m:sk:set:${channelId}`)
 		.text('🗑 پاک کردن', `m:sk:clr:${channelId}`)
 		.row()
@@ -236,7 +237,7 @@ export function statsText(info: StatsInfo): string {
 }
 
 export function statsKeyboard(): InlineKeyboard {
-	return new InlineKeyboard().text('🏠 منوی اصلی', 'm:h');
+	return sectionKeyboard('stats').text('🏠 منوی اصلی', 'm:h');
 }
 
 export function settingsText(): string {
@@ -254,7 +255,7 @@ export function settingsText(): string {
 }
 
 export function settingsKeyboard(): InlineKeyboard {
-	return new InlineKeyboard().text('🌐 زبان', 'm:soon:lang').text('🔔 اعلان‌ها', 'm:soon:notif').row().text('🏠 منوی اصلی', 'm:h');
+	return sectionKeyboard('settings').text('🌐 زبان', 'm:soon:lang').text('🔔 اعلان‌ها', 'm:soon:notif').row().text('🏠 منوی اصلی', 'm:h');
 }
 
 export function helpText(): string {
@@ -272,7 +273,7 @@ export function helpText(): string {
 }
 
 export function helpKeyboard(): InlineKeyboard {
-	return new InlineKeyboard().text('📚 FAQ', 'm:soon:faq').text('📜 قوانین', 'm:soon:rules').row().text('🏠 منوی اصلی', 'm:h');
+	return sectionKeyboard('help').text('📚 FAQ', 'm:soon:faq').text('📜 قوانین', 'm:soon:rules').row().text('🏠 منوی اصلی', 'm:h');
 }
 
 export function supportText(): string {
@@ -284,7 +285,7 @@ export function supportText(): string {
 }
 
 export function supportKeyboard(): InlineKeyboard {
-	return new InlineKeyboard().text('🏠 منوی اصلی', 'm:h');
+	return sectionKeyboard('support').text('🏠 منوی اصلی', 'm:h');
 }
 
 export function adminHubText(userRole: number): string {
@@ -292,13 +293,14 @@ export function adminHubText(userRole: number): string {
 }
 
 /** Re-export shape used by admin panel keyboard with home back to m:h */
-export function adminHubKeyboard(userRole: number): InlineKeyboard {
-	const kb = new InlineKeyboard().text('📈 آمار نقش‌ها', 'm:st').text('📋 کاربران ویژه', 'admin:list_privileged').row();
+export function adminHubKeyboard(userRole: number, privateChat = false): InlineKeyboard {
+	const kb = sectionKeyboard('admin').text('📈 آمار نقش‌ها', 'm:st').text('📋 کاربران ویژه', 'admin:list_privileged').row();
 	if (userRole >= Role.FOUNDER) {
 		kb.text('👥 مدیریت نقش‌ها', 'admin:roles').row();
 	}
 	kb.text('🔔 اعلان‌های خودکار', 'admin:cron').row();
 	kb.text('⚙️ تنظیمات', 'm:se').row();
+	if (privateChat && userRole >= Role.DEVELOPER) kb.text('🎛 مدیریت دکمه‌ها', 'bm').row();
 	kb.text('🏠 منوی اصلی', 'm:h');
 	return kb;
 }
@@ -340,7 +342,9 @@ export function cronNotifyText(state: CronNotifyState): string {
 export function cronNotifyKeyboard(state: CronNotifyState): InlineKeyboard {
 	const mark = (on: boolean) => (on ? '✅' : '⛔');
 
-	const kb = new InlineKeyboard().text(`${mark(state.master)} همه اعلان‌های خودکار`, 'admin:cron:t:master').row();
+	const kb = sectionKeyboard('cron')
+		.text(`${mark(state.master)} همه اعلان‌های خودکار`, 'admin:cron:t:master')
+		.row();
 
 	for (const key of CRON_NOTIFY_KEYS) {
 		kb.text(`${mark(state.items[key])} ${CRON_NOTIFY_LABEL[key]}`, `admin:cron:t:${key}`).row();
