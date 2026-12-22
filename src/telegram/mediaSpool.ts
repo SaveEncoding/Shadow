@@ -1,5 +1,5 @@
 /**
- * گرفتن `file_id` پایدار برای یک رسانه‌ی وب (تلگرام یا X).
+ * گرفتن `file_id` پایدار برای ویدیوی پیش‌نمایش وب تلگرام.
  *
  * ترفند: فایل را به چت خصوصی ادمین می‌فرستیم و بلافاصله پاک می‌کنیم؛ تلگرام در
  * پاسخ، `file_id` می‌دهد. مزیتش این است که اگر لینک منبع بعداً منقضی/مسدود شود،
@@ -30,30 +30,20 @@ export function describeError(err: unknown): string {
  * `console.warn` گم می‌شد و بعداً به شکل «تلگرام نتوانست فایل را بگیرد» در
  * لحظه‌ی انتشار بیرون می‌زد — بدون اینکه کسی بداند کدام مرحله شکست خورده.
  */
-export async function spoolMediaDetailed(
-	api: SchedulerApi,
-	chatId: number | null,
-	url: string,
-	kind: 'photo' | 'video',
-): Promise<SpoolOutcome> {
+export async function spoolMediaDetailed(api: SchedulerApi, chatId: number | null, url: string): Promise<SpoolOutcome> {
 	if (!chatId) return { ok: false, error: 'چتی برای گرفتن file_id تنظیم نشده است.' };
 
 	try {
-		const message =
-			kind === 'video'
-				? await api.sendVideo(chatId, url, { disable_notification: true })
-				: await api.sendPhoto(chatId, url, { disable_notification: true });
+		const message = await api.sendVideo(chatId, url, { disable_notification: true });
 
 		const raw = message as unknown as {
 			message_id: number;
-			photo?: Array<{ file_id: string; width: number; height: number }>;
 			video?: { file_id: string; width?: number; height?: number };
 		};
 
-		const pick = raw.photo?.[raw.photo.length - 1];
-		const fileId = pick?.file_id ?? raw.video?.file_id;
-		const width = pick?.width ?? raw.video?.width;
-		const height = pick?.height ?? raw.video?.height;
+		const fileId = raw.video?.file_id;
+		const width = raw.video?.width;
+		const height = raw.video?.height;
 
 		// پاک‌کردن فوری پیام موقت تا چت ادمین شلوغ نشود
 		try {
@@ -70,13 +60,8 @@ export async function spoolMediaDetailed(
 	}
 }
 
-export async function spoolMedia(
-	api: SchedulerApi,
-	chatId: number | null,
-	url: string,
-	kind: 'photo' | 'video',
-): Promise<SpoolResult | null> {
-	const outcome = await spoolMediaDetailed(api, chatId, url, kind);
+export async function spoolMedia(api: SchedulerApi, chatId: number | null, url: string): Promise<SpoolResult | null> {
+	const outcome = await spoolMediaDetailed(api, chatId, url);
 	return outcome.ok ? outcome.result : null;
 }
 
@@ -111,9 +96,9 @@ export async function ensureFileIds(
 	for (const item of post.items) {
 		const url = itemSourceUrl(item);
 		if (!url) continue;
-		if (item.kind !== 'photo' && item.kind !== 'video') continue;
+		if (item.kind !== 'video') continue;
 
-		const outcome = await spoolMediaDetailed(api, chatId, url, item.kind);
+		const outcome = await spoolMediaDetailed(api, chatId, url);
 		if (!outcome.ok) {
 			error ??= outcome.error;
 			continue;

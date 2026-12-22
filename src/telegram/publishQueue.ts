@@ -26,6 +26,7 @@ import {
 } from '../core/schedule/timing.js';
 import { UNCERTAIN_PUBLISH_ERROR, type QueuePost } from '../core/schedule/types.js';
 import { getChannelByTelegramId } from './db/channels.js';
+import { getWebImageMode } from './db/settings.js';
 import {
 	claimForPublish,
 	finalizePost,
@@ -60,6 +61,7 @@ import {
 	type UnfetchableFallback,
 } from './services/postPublisher.js';
 import { buildUploadPlan, describeDownloadFailures, type DownloadFailure } from './services/uploadFallback.js';
+import { hasWebImages, prepareWebImagePlan } from './services/webImagePublish.js';
 import { failedNotificationText, postDetailKeyboard, publishedNotificationText, queuedNotificationText } from './ui/schedulerScreens.js';
 
 /** کلاینتی که برای انتشار و اعلان لازم است (تزریق‌پذیر برای تست) */
@@ -157,25 +159,29 @@ export async function publishOne(
 	// وابسته‌اند به اینکه سرور تلگرام بتواند همان لحظه آن لینک را بگیرد؛ اگر
 	// نتواند، کل پست با `failed to get HTTP URL content` شکست می‌خورد. درست پیش از
 	// ارسال یک بارِ دیگر `file_id` می‌گیریم تا این وابستگی از بین برود.
-	const spool = await ensureFileIds(api, db, post);
+	// Read at publish time so existing queued posts honor the latest setting.
+	const webMode = hasWebImages(post) ? await getWebImageMode(db) : null;
+	const spool = webMode ? { spooled: 0, error: null } : await ensureFileIds(api, db, post);
 	if (spool.spooled > 0) {
 		console.log(`[publishQueue] got file_id for ${spool.spooled} item(s) of post ${postId} right before publishing`);
 	} else if (spool.error) {
 		console.warn(`[publishQueue] re-spool failed for post ${postId}, publishing with the URL:`, spool.error);
 	}
 
-	const plan = buildPublishPlan(post, post.targetChannelId);
+	const prepared = webMode ? await prepareWebImagePlan(post, webMode, { fetchImpl: options.fetchImpl }) : null;
+	const plan = prepared?.kind === 'ready' ? prepared.plan : buildPublishPlan(post, post.targetChannelId);
 
 	// محتوای غیرقابل‌ارسال (خالی/نوع پشتیبانی‌نشده) خطای دائمی است؛ تلاش مجدد
 	// فقط صف را کند می‌کند و نتیجه‌اش عوض نمی‌شود.
-	if (plan.method === 'unsupported') {
+	const unsupported = prepared?.kind === 'unsupported' ? prepared.reason : plan.method === 'unsupported' ? plan.reason : null;
+	if (unsupported) {
 		const at = Math.floor(Date.now() / 1000);
-		await markFailed(db, postId, plan.reason, now, null, post.attempts + 1);
+		await markFailed(db, postId, unsupported, now, null, post.attempts + 1);
 		await upsertPreview(
 			api,
 			db,
 			post,
-			failedNotificationText(post, failureTitle, { kind: 'unsupported', at, mediaHint: plan.reason }),
+			failedNotificationText(post, failureTitle, { kind: 'unsupported', at, mediaHint: unsupported }),
 			null,
 			now,
 		);
@@ -209,7 +215,24 @@ export async function publishOne(
 		return { ...base, uncertain };
 	};
 
-	const result = await executePublishPlan(api, plan, uploadFallback);
+	let result: PublishResult;
+	if (prepared?.kind === 'download-failed') {
+		const { failure } = prepared;
+		downloadFailures = [failure];
+		const transient =
+			failure.reason === 'network' || failure.reason === 'timeout' || failure.status === 429 || (failure.status ?? 0) >= 500;
+		result = {
+			ok: false,
+			messageId: null,
+			error: `دریافت فایل منبع ناموفق بود: ${describeDownloadFailures(downloadFailures, toPersianDigits)}.`,
+			errorCode: transient ? 503 : 400,
+			note: null,
+		};
+	} else {
+		result = await executePublishPlan(api, plan, webMode ? undefined : uploadFallback);
+		// A byte upload can have succeeded even when its response was lost.
+		if (webMode && !result.ok && (result.errorCode === null || result.errorCode >= 500)) result.uncertain = true;
+	}
 
 	if (result.ok) {
 		await markPublished(db, postId, result.messageId, now);
@@ -246,7 +269,7 @@ export async function publishOne(
 					[
 						mediaFetchHint(post, result.error, spool.error),
 						downloadFailures.length > 0
-							? `دانلود مستقیم هم ناموفق بود: ${describeDownloadFailures(downloadFailures, toPersianDigits)}.`
+							? `${webMode ? 'فایل منبع دریافت نشد' : 'دانلود مستقیم هم ناموفق بود'}: ${describeDownloadFailures(downloadFailures, toPersianDigits)}.`
 							: null,
 						result.uncertain ? UNCERTAIN_PUBLISH_ERROR : null,
 					]

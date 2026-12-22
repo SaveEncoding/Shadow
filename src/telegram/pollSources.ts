@@ -168,8 +168,11 @@ async function captureFeedPost(
 		});
 		extraPatches.push(null);
 	} else {
+		// Do not upload web images as Telegram photos. An album with a web photo
+		// uses documents for all members, so keep all of its source URLs.
+		const asFiles = media.some((asset) => asset.kind === 'photo');
 		for (const [index, asset] of media.entries()) {
-			const spooled = await spoolMedia(api, row.rule.notifyChatId, asset.url, asset.kind);
+			const spooled = asFiles ? null : await spoolMedia(api, row.rule.notifyChatId, asset.url);
 			items.push({
 				// هر رسانه‌ی یک پست وب باید کلید یکتا داشته باشد (کلید اصلی جدول آیتم‌هاست)
 				sourceMessageId: feedItemKey(post.messageId, index),
