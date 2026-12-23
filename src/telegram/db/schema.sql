@@ -250,3 +250,12 @@ CREATE TABLE IF NOT EXISTS ui_group_interactions (
     PRIMARY KEY (bot_id, chat_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_ui_group_interactions_expiry ON ui_group_interactions (expires_at);
+
+-- Explicit, per-user group workflow prompts; private-session tables stay separate.
+CREATE TABLE IF NOT EXISTS ui_group_inputs (
+    bot_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL, payload TEXT NOT NULL, expires_at INTEGER NOT NULL,
+    PRIMARY KEY (bot_id, chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ui_group_inputs_expiry ON ui_group_inputs (expires_at);
