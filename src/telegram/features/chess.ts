@@ -19,6 +19,7 @@
  */
 
 import { InlineKeyboard, InputFile, type Bot, type Context } from 'grammy';
+import { groupReplyOptions, groupThread, isGroup, replyInGroup } from '../services/groupInteractions.js';
 import type { Env } from '../../types.js';
 import { escapeHtml } from '../../core/text/escape.js';
 import {
@@ -143,11 +144,14 @@ export function screenFor(row: StoredGame, { selected = null, targets = [], stat
 }
 
 /** شروع بازی جدید. */
-export async function createGame(db: D1Database, { chatId, userId, level }: { chatId: number; userId: number; level: number }) {
+export async function createGame(
+	db: D1Database,
+	{ chatId, userId, level, topicId }: { chatId: number; userId: number; level: number; topicId?: number },
+) {
 	/** @type {'engine'|'local'} */
 	const mode = level === 0 ? 'local' : 'engine';
 	const seed = Math.abs((chatId ^ (userId * 2654435761)) % 1_000_000);
-	return startGame(db, { chatId, userId, mode, level, seed });
+	return startGame(db, { chatId, userId, mode, level, seed, topicId });
 }
 
 export interface CommitMoveFailure {
@@ -234,17 +238,20 @@ export function illegalMoveMessage(code: string | undefined): string {
 /** ثبت فیچر روی بات. */
 export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 	const db = env.my_database;
+	const activeFor = (ctx: Context) => {
+		const { chatId, userId } = chessContext(ctx);
+		if (!chatId || !userId) return Promise.resolve(null);
+		return getActiveGame(db, chatId, isGroup(ctx) ? { userId, topicId: groupThread(ctx) } : undefined);
+	};
 
 	const openHome = async (ctx: Context) => {
-		const { chatId, userId, chatType } = chessContext(ctx);
+		const { userId, chatType } = chessContext(ctx);
 		if (!isPlayableChatType(chatType)) {
 			return renderScreen(ctx, '♟ شطرنج فقط در چت خصوصی یا گروه قابل بازی است.');
 		}
-		const [stats, activeGame] = await Promise.all([
-			userId ? getChessStats(db, userId) : Promise.resolve(null),
-			chatId ? loadActiveGame(db, chatId) : Promise.resolve(null),
-		]);
-		return renderScreen(ctx, chessHomeText({ stats, activeGame }), chessHomeKeyboard({ activeGame }));
+		const group = isGroup(ctx);
+		const [stats, activeGame] = await Promise.all([userId && !group ? getChessStats(db, userId) : Promise.resolve(null), activeFor(ctx)]);
+		return renderScreen(ctx, chessHomeText({ stats, activeGame, group }), chessHomeKeyboard({ activeGame, group }));
 	};
 
 	bot.command('chess', openHome);
@@ -268,30 +275,27 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 		const level = Number(ctx.match[1]);
 		if (level !== 0 && !ENGINE_LEVELS[level]) return toast(ctx, 'سطح نامعتبر است.');
 
-		const row = await createGame(db, { chatId, userId, level });
+		const row = await createGame(db, { chatId, userId, level, topicId: isGroup(ctx) ? groupThread(ctx) : undefined });
 		const screen = screenFor(row);
 		return renderScreen(ctx, screen.text, screen.keyboard);
 	});
 
 	bot.callbackQuery('cg:resume', async (ctx) => {
-		const { chatId } = chessContext(ctx);
-		const row = chatId ? await loadActiveGame(db, chatId) : null;
+		const row = await activeFor(ctx);
 		if (!row) return toast(ctx, 'بازی فعالی ندارید.');
 		const screen = screenFor(row);
 		return renderScreen(ctx, screen.text, screen.keyboard);
 	});
 
 	bot.callbackQuery('cg:x', async (ctx) => {
-		const { chatId } = chessContext(ctx);
-		const row = chatId ? await loadActiveGame(db, chatId) : null;
+		const row = await activeFor(ctx);
 		if (!row) return toast(ctx, 'بازی فعالی ندارید.');
 		const screen = screenFor(row);
 		return renderScreen(ctx, screen.text, screen.keyboard);
 	});
 
 	bot.callbackQuery(/^cg:s:(\d{1,2})$/, async (ctx) => {
-		const { chatId } = chessContext(ctx);
-		const row = chatId ? await loadActiveGame(db, chatId) : null;
+		const row = await activeFor(ctx);
 		if (!row) return toast(ctx, 'بازی فعالی ندارید؛ یک بازی جدید شروع کنید.');
 
 		const square = Number(ctx.match[1]);
@@ -310,8 +314,7 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 	});
 
 	const executeMove = async (ctx: Context, from: number, to: number, promo: number | undefined) => {
-		const { chatId } = chessContext(ctx);
-		const row = chatId ? await loadActiveGame(db, chatId) : null;
+		const row = await activeFor(ctx);
 		if (!row) return toast(ctx, 'بازی فعالی ندارید.');
 
 		const result = await commitMove(db, row, from, to, promo);
@@ -335,8 +338,7 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 	});
 
 	bot.callbackQuery('cg:u', async (ctx) => {
-		const { chatId } = chessContext(ctx);
-		const row = chatId ? await loadActiveGame(db, chatId) : null;
+		const row = await activeFor(ctx);
 		if (!row) return toast(ctx, 'بازی فعالی ندارید.');
 		if (row.game.moves.length === 0) return toast(ctx, 'هنوز حرکتی انجام نشده است.');
 
@@ -351,8 +353,7 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 	});
 
 	bot.callbackQuery('cg:r', async (ctx) => {
-		const { chatId } = chessContext(ctx);
-		const row = chatId ? await loadActiveGame(db, chatId) : null;
+		const row = await activeFor(ctx);
 		if (!row) return toast(ctx, 'بازی فعالی ندارید.');
 		if (row.game.result) return toast(ctx, 'این بازی تمام شده است.');
 
@@ -367,27 +368,28 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 	});
 
 	bot.callbackQuery('cg:p', async (ctx) => {
-		const { chatId, userName } = chessContext(ctx);
-		const row = chatId ? await loadActiveGame(db, chatId) : null;
+		const { userName } = chessContext(ctx);
+		const row = await activeFor(ctx);
 		if (!row) return toast(ctx, 'بازی فعالی ندارید.');
 
 		const pgn = gameToPgn(row.game, {
-			white: row.mode === 'engine' ? userName : 'سفید',
+			white: row.mode === 'engine' && !isGroup(ctx) ? userName : 'سفید',
 			black: row.mode === 'engine' ? `Shadow (${ENGINE_LEVELS[row.level]?.label ?? 'موتور'})` : 'سیاه',
 			level: row.level || undefined,
 		});
 
 		if (pgn.length <= 3_500) {
-			await ctx.reply(`<pre>${escapeHtml(pgn)}</pre>`, {
-				parse_mode: 'HTML',
-				reply_markup: new InlineKeyboard().text('🔙 بازگشت به بازی', 'cg:resume'),
-			});
+			const text = `<pre>${escapeHtml(pgn)}</pre>`;
+			const options = { parse_mode: 'HTML' as const, reply_markup: new InlineKeyboard().text('🔙 بازگشت به بازی', 'cg:resume') };
+			if (isGroup(ctx)) await replyInGroup(ctx, text, options, 'buttons');
+			else await ctx.reply(text, options);
 			return toast(ctx, 'PGN ارسال شد.');
 		}
 
 		// grammY در Workers می‌تواند Uint8Array را مستقیم به multipart تبدیل کند.
 		await ctx.replyWithDocument(new InputFile(new TextEncoder().encode(pgn), 'shadow-chess.pgn'), {
 			caption: '📄 PGN این بازی',
+			...(isGroup(ctx) ? groupReplyOptions(ctx) : {}),
 		});
 		return toast(ctx, 'PGN ارسال شد.');
 	});

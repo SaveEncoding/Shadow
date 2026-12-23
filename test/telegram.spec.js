@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const {
 	mockWebhookHandler,
 	createBotMock,
+	groupChatFeatureMock,
 	buttonManagerFeatureMock,
 	startCommandMock,
 	setErrorLogCommandMock,
@@ -18,6 +19,7 @@ const {
 } = vi.hoisted(() => ({
 	mockWebhookHandler: vi.fn(),
 	createBotMock: vi.fn(() => ({ __fakeBot: true })),
+	groupChatFeatureMock: vi.fn(),
 	buttonManagerFeatureMock: vi.fn(),
 	startCommandMock: vi.fn(),
 	setErrorLogCommandMock: vi.fn(),
@@ -37,6 +39,9 @@ vi.mock('grammy', () => ({
 vi.mock('../src/telegram/bot.js', () => ({
 	createBot: createBotMock,
 	executionCtxStorage: { run: (_ctx, fn) => fn() },
+}));
+vi.mock('../src/telegram/features/groupChat.js', () => ({
+	groupChatFeature: groupChatFeatureMock,
 }));
 vi.mock('../src/telegram/features/buttonManager.js', () => ({
 	buttonManagerFeature: buttonManagerFeatureMock,
@@ -106,6 +111,8 @@ describe('handleTelegramUpdate', () => {
 
 		expect(response.status).toBe(200);
 		expect(createBotMock).toHaveBeenCalledWith(fakeEnv);
+		expect(groupChatFeatureMock).toHaveBeenCalledWith(expect.anything());
+		expect(groupChatFeatureMock.mock.invocationCallOrder[0]).toBeLessThan(startCommandMock.mock.invocationCallOrder[0]);
 		expect(buttonManagerFeatureMock).toHaveBeenCalledWith(expect.anything(), fakeEnv);
 		expect(buttonManagerFeatureMock.mock.invocationCallOrder[0]).toBeLessThan(menuFeatureMock.mock.invocationCallOrder[0]);
 		expect(startCommandMock).toHaveBeenCalled();
@@ -129,6 +136,7 @@ describe('handleTelegramUpdate', () => {
 		await handleTelegramUpdate(makeUpdateRequest({ update_id: 3 }), fakeEnv);
 
 		expect(createBotMock).toHaveBeenCalledTimes(1);
+		expect(groupChatFeatureMock).toHaveBeenCalledTimes(1);
 		expect(buttonManagerFeatureMock).toHaveBeenCalledTimes(1);
 		expect(startCommandMock).toHaveBeenCalledTimes(1);
 		expect(setErrorLogCommandMock).toHaveBeenCalledTimes(1);

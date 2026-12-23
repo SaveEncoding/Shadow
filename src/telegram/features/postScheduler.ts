@@ -1,3 +1,4 @@
+import { isPrivateDialogId } from '../utils/privateDialog.js';
 /**
  * فیچر «کپی و زمان‌بندی پست».
  *
@@ -616,7 +617,12 @@ export function postSchedulerFeature(
 		const options = { nativeEnv: env };
 		const execution = executionCtxStorage.getStore();
 		if (execution && nativePublicUsername(env, post)) {
-			await toast(ctx, 'درخواست انتشار ثبت شد؛ نتیجه در پیام پیش‌نمایش می‌آید.');
+			await toast(
+				ctx,
+				isPrivateDialogId(post.previewChatId ?? post.createdBy)
+					? 'درخواست انتشار ثبت شد؛ نتیجه در پیام پیش‌نمایش می‌آید.'
+					: 'درخواست انتشار ثبت شد؛ وضعیت را در صف خصوصی بررسی کنید.',
+			);
 			execution.waitUntil(
 				publishOne(schedulerApi(ctx), db, postId, nowSeconds(), options).catch(() =>
 					console.warn('[publishQueue] manual publication failed'),
@@ -809,7 +815,12 @@ export function postSchedulerFeature(
 		await updateItemContent(db, session.postId, session.targetMessageId, { text, entities }, nowSeconds());
 		await clearEditSession(db, userId);
 
-		await ctx.reply('✅ ذخیره شد. پیش‌نمایش به‌روز شد؛ همین متن در کانال منتشر می‌شود.');
+		const hasPrivatePreview = isPrivateDialogId(post.previewChatId ?? post.createdBy);
+		await ctx.reply(
+			hasPrivatePreview
+				? '✅ ذخیره شد. پیش‌نمایش به‌روز شد؛ همین متن در کانال منتشر می‌شود.'
+				: '✅ ذخیره شد. متن تازه را می‌توانید در صف خصوصی ببینید.',
+		);
 		await notifyQueued(schedulerApi(ctx), db, session.postId, nowSeconds());
 		return;
 	});

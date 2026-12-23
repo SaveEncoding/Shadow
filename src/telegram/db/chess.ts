@@ -1,7 +1,7 @@
 /**
  * ذخیره‌سازی بازی‌های شطرنج در D1.
  *
- * قرارداد: هر چت حداکثر **یک** بازی فعال دارد. شروع بازی جدید، بازی قبلی را
+ * در خصوصی هر چت یک بازی فعال دارد؛ در گروه هر کاربر در هر موضوع یک بازی مستقل دارد. شروع بازی جدید، بازی قبلی را
  * `abandoned` می‌کند تا هیچ‌وقت دو تخته‌ی فعال در یک چت نداشته باشیم.
  *
  * نوشتن با «شرط fen فعلی» انجام می‌شود (optimistic concurrency): اگر کاربر
@@ -28,31 +28,59 @@ export interface StoredGame {
 export interface StartGameOptions {
 	chatId: number;
 	userId: number;
+	topicId?: number;
 	mode?: 'engine' | 'local';
 	level?: number;
 	seed?: number;
 	startFen?: string;
 }
 
+export interface GroupChessScope {
+	userId: number;
+	topicId: number;
+}
+
+async function withGroupChessColumn<T>(db: D1Database, work: () => Promise<T>): Promise<T> {
+	try {
+		return await work();
+	} catch (err) {
+		if (!/no such column: topic_id|has no column named topic_id/i.test(String(err))) throw err;
+		try {
+			await db.prepare('ALTER TABLE chess_games ADD COLUMN topic_id INTEGER').run();
+		} catch (migrationErr) {
+			if (!/duplicate column name: topic_id/i.test(String(migrationErr))) throw migrationErr;
+		}
+		return work();
+	}
+}
+
 export async function startGame(
 	db: D1Database,
-	{ chatId, userId, mode = 'engine', level = 2, seed = 0, startFen = START_FEN }: StartGameOptions,
+	{ chatId, userId, topicId, mode = 'engine', level = 2, seed = 0, startFen = START_FEN }: StartGameOptions,
 ): Promise<StoredGame> {
-	await db
-		.prepare("UPDATE chess_games SET status = 'abandoned', updated_at = CURRENT_TIMESTAMP WHERE chat_id = ? AND status = 'active'")
-		.bind(chatId)
-		.run();
-
-	const result = await db
-		.prepare(
-			`INSERT INTO chess_games (chat_id, user_id, mode, level, seed, start_fen, fen, moves, status)
+	const where = "WHERE chat_id = ? AND status = 'active'";
+	const reset = "UPDATE chess_games SET status = 'abandoned', updated_at = CURRENT_TIMESTAMP " + where;
+	const create = (scoping: boolean) =>
+		db.batch([
+			scoping ? db.prepare(reset + ' AND user_id = ? AND topic_id = ?').bind(chatId, userId, topicId) : db.prepare(reset).bind(chatId),
+			scoping
+				? db
+						.prepare(
+							`INSERT INTO chess_games (chat_id, user_id, mode, level, seed, start_fen, fen, moves, status, topic_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'active', ?)`,
+						)
+						.bind(chatId, userId, mode, level, seed, startFen, startFen, topicId)
+				: db
+						.prepare(
+							`INSERT INTO chess_games (chat_id, user_id, mode, level, seed, start_fen, fen, moves, status)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'active')`,
-		)
-		.bind(chatId, userId, mode, level, seed, startFen, startFen)
-		.run();
+						)
+						.bind(chatId, userId, mode, level, seed, startFen, startFen),
+		]);
+	const [, result] = topicId === undefined ? await create(false) : await withGroupChessColumn(db, () => create(true));
 
 	return {
-		id: Number(result.meta?.last_row_id),
+		id: Number(result?.meta.last_row_id),
 		chatId,
 		userId,
 		mode,
@@ -119,11 +147,20 @@ function parseMoves(raw: unknown): string[] {
 }
 
 /** بازی فعال یک چت (یا null) */
-export async function getActiveGame(db: D1Database, chatId: number): Promise<StoredGame | null> {
-	const row = await db
-		.prepare("SELECT * FROM chess_games WHERE chat_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1")
-		.bind(chatId)
-		.first<ChessGameRow>();
+export async function getActiveGame(db: D1Database, chatId: number, group?: GroupChessScope): Promise<StoredGame | null> {
+	const query = "SELECT * FROM chess_games WHERE chat_id = ? AND status = 'active'";
+	const order = ' ORDER BY id DESC LIMIT 1';
+	const row = group
+		? await withGroupChessColumn(db, () =>
+				db
+					.prepare(query + ' AND user_id = ? AND topic_id = ?' + order)
+					.bind(chatId, group.userId, group.topicId)
+					.first<ChessGameRow>(),
+			)
+		: await db
+				.prepare(query + order)
+				.bind(chatId)
+				.first<ChessGameRow>();
 	return rowToGame(row);
 }
 

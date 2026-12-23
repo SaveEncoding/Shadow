@@ -2,6 +2,7 @@ import { Bot, Context, NextFunction } from 'grammy';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Env } from '../types.js';
 import { gateIdleKeyboardCallbacks, trackIdleKeyboards } from './services/idleKeyboards.js';
+import { gateGroupInteractions } from './services/groupInteractions.js';
 import { UserService } from './services/userService.js';
 import { handleGrammyError } from './utils/Errorhandler.js';
 
@@ -20,6 +21,7 @@ export function createBot(env: Env): Bot {
 
 	const bot = new Bot(env.TELEGRAM_TOKEN);
 	trackIdleKeyboards(bot.api, env);
+	bot.use(gateGroupInteractions(env.my_database));
 	bot.use(gateIdleKeyboardCallbacks(env));
 	const userService = new UserService(env.my_database);
 
