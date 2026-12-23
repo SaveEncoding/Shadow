@@ -3,6 +3,7 @@ import type { Context, MiddlewareFn } from 'grammy';
 import type { Env } from '../../types.js';
 import { Role } from '../constants/roles.js';
 import { UserService } from './userService.js';
+import { isShadowNameCall } from '../utils/shadowName.js';
 import {
 	consumeGroupInput,
 	findGroupInput,
@@ -213,6 +214,7 @@ export function gateGroupInteractions(env: Pick<Env, 'my_database' | 'FOUNDER_TE
 		if (!message || message.sender_chat || message.is_automatic_forward) return;
 		const parent = message.reply_to_message;
 		const command = addressedCommand(ctx);
+		const callsShadow = isShadowNameCall(ctx);
 		const hasCommand = message.entities?.some((entity) => entity.offset === 0 && entity.type === 'bot_command');
 		const resumeAlbum = async () => {
 			if (!message.media_group_id) return false;
@@ -235,8 +237,15 @@ export function gateGroupInteractions(env: Pick<Env, 'my_database' | 'FOUNDER_TE
 				}
 				if (await resumeAlbum()) return next();
 				const text = !hasCommand && !message.forward_origin && textOnly(message.text);
-				if (!text || !(await loadGroupVisibility(ctx, db))?.echo) return;
-				if (await consumeGroupEcho(db, key, user.id, Date.now())) await sendGroupEcho(ctx, text);
+				if (!text) return;
+				const visibility = await loadGroupVisibility(ctx, db);
+				if (!visibility) return;
+				if (visibility.echo && (await consumeGroupEcho(db, key, user.id, Date.now()))) return await sendGroupEcho(ctx, text);
+				// Telegram also delivers direct replies under Group Privacy. An active, owned prompt gets first use of the text.
+				if (callsShadow) {
+					await checkManager(ctx);
+					return next();
+				}
 			} catch {
 				console.error('[groupInteractions] could not check reply ownership');
 			}
@@ -250,11 +259,12 @@ export function gateGroupInteractions(env: Pick<Env, 'my_database' | 'FOUNDER_TE
 		}
 		if (message.forward_origin) return;
 		if (command === 'seterrorlog') return next(); // Separate, restricted logging setup, not a public feature.
-		const feature = command ? GROUP_COMMANDS.get(command) : undefined;
+		const publicCommand = callsShadow ? 'start' : command;
+		const feature = publicCommand ? GROUP_COMMANDS.get(publicCommand) : undefined;
 		if (feature !== undefined) {
 			const visibility = await loadGroupVisibility(ctx, db);
 			if (visibility && (!feature || visibility[feature])) {
-				if (command === 'start' || feature === 'chess') await checkManager(ctx);
+				if (publicCommand === 'start' || feature === 'chess') await checkManager(ctx);
 				return next();
 			}
 			return;

@@ -1,5 +1,6 @@
 import { GrammyError, InlineKeyboard, type Bot, type Context } from 'grammy';
 import { isGroup, privateUrl, replyInGroup, sendGroupEcho } from '../services/groupInteractions.js';
+import { isShadowNameCall } from '../utils/shadowName.js';
 import { renderScreen, toast } from '../ui/render.js';
 
 function home(ctx: Context) {
@@ -72,6 +73,7 @@ function echoPrompt(ctx: Context, replyTo = ctx.message?.message_id) {
 export function groupChatFeature(bot: Bot): void {
 	const group = bot.filter(isGroup);
 	group.command('start', home);
+	group.on('message:text').filter((ctx) => !ctx.groupInput && isShadowNameCall(ctx), home);
 	group.command('help', help);
 	group.command('echo', async (ctx) => {
 		const text = ctx.match.trim();

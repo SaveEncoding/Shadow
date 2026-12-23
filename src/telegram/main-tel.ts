@@ -3,7 +3,7 @@ import { Bot, webhookCallback } from 'grammy';
 import { Update } from 'grammy/types';
 import { Env } from '../types.js';
 import { reportError } from './utils/Error.js';
-import { startCommand } from './commands/start.js';
+import { privateStartName, startCommand } from './commands/start.js';
 import { channelsFeature } from './features/channels.js';
 import { echo } from './features/echoFun.js';
 import { setErrorLogCommand } from './commands/setErrorLog.js';
@@ -47,7 +47,9 @@ const FEATURES: Array<(bot: Bot, env: Env) => void | Promise<void>> = [
 	(bot, env) => channelSuffixFeature(bot, env),
 	(bot, env) => channelsFeature(bot, env),
 	(bot, env) => chessFeature(bot, env),
-	(bot, env) => echo(bot),
+	// A bare name is a shortcut only after pending private workflows have had first use of the text.
+	(bot, env) => privateStartName(bot, env),
+	(bot) => echo(bot),
 ];
 
 function getHandler(env: Env): Promise<TelegramHandler> {

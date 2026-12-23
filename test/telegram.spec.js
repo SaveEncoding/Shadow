@@ -7,6 +7,7 @@ const {
 	groupChatFeatureMock,
 	buttonManagerFeatureMock,
 	startCommandMock,
+	privateStartNameMock,
 	setErrorLogCommandMock,
 	menuFeatureMock,
 	adminPanelFeatureMock,
@@ -22,6 +23,7 @@ const {
 	groupChatFeatureMock: vi.fn(),
 	buttonManagerFeatureMock: vi.fn(),
 	startCommandMock: vi.fn(),
+	privateStartNameMock: vi.fn(),
 	setErrorLogCommandMock: vi.fn(),
 	menuFeatureMock: vi.fn(),
 	adminPanelFeatureMock: vi.fn(),
@@ -48,6 +50,7 @@ vi.mock('../src/telegram/features/buttonManager.js', () => ({
 }));
 vi.mock('../src/telegram/commands/start.js', () => ({
 	startCommand: startCommandMock,
+	privateStartName: privateStartNameMock,
 }));
 vi.mock('../src/telegram/commands/setErrorLog.js', () => ({
 	setErrorLogCommand: setErrorLogCommandMock,
@@ -123,6 +126,9 @@ describe('handleTelegramUpdate', () => {
 		expect(channelsFeatureMock).toHaveBeenCalled();
 		expect(chessFeatureMock).toHaveBeenCalled();
 		expect(postSchedulerFeatureMock).toHaveBeenCalled();
+		expect(privateStartNameMock).toHaveBeenCalledWith(expect.anything(), fakeEnv);
+		expect(privateStartNameMock.mock.invocationCallOrder[0]).toBeGreaterThan(postSchedulerFeatureMock.mock.invocationCallOrder[0]);
+		expect(privateStartNameMock.mock.invocationCallOrder[0]).toBeLessThan(echoMock.mock.invocationCallOrder[0]);
 		expect(echoMock).toHaveBeenCalled();
 		expect(mockWebhookHandler).toHaveBeenCalledTimes(1);
 	});

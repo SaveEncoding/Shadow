@@ -54,7 +54,9 @@ https://api.telegram.org/bot<TELEGRAM_TOKEN>/setWebhook?url=https://<your-worker
 
 ## Shadow in Telegram groups
 
-Add Shadow to a group, then use `/start@YourBotName` in the group or forum topic. `/help`, `/chess` and `/echo` work there by default; include `@YourBotName` if Telegram does not deliver an unqualified command. The bot does not need group administrator permissions for these features, and there is no need to turn off [Telegram's privacy mode](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get).
+Add Shadow to a group, then use `/start@YourBotName` in the group or forum topic. `/help`, `/chess` and `/echo` work there by default; include `@YourBotName` if Telegram does not deliver an unqualified command. These commands do not require group admin permissions or a change to Telegram's privacy mode.
+
+Send `شدو` or `Shadow` by itself to open the same menu without a slash command. This works in private chats and in groups when Telegram delivers the message. Case and surrounding whitespace do not matter. Extra words and punctuation prevent a match. Active input prompts take priority. For a stand-alone group message that isn't a reply, Shadow must already be an admin in that group or have [Group Privacy disabled in BotFather](https://core.telegram.org/bots/features#privacy-mode), which requires re-adding Shadow to existing groups. Both options allow Telegram to deliver other group messages as well. To keep Group Privacy on without making Shadow an admin, reply to an existing Shadow message that isn't asking for input, or use `/start@YourBotName`.
 
 The bot sends its menu as a reply to the person who opened it. Only that person can use its buttons or respond to its prompts, even if another member is a Telegram group admin. A reply must be in the same group and topic, to the specific prompt. The public group features are help, chess and plain-text echo. A founder or developer can turn each of these off independently from **Admin panel → Public group features**. They are on by default. Turning a feature off stops its group commands, old buttons and pending replies; it does not erase messages or change DMs.
 
