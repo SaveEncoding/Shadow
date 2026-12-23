@@ -17,6 +17,7 @@
  *   ps:xsrc:<channelId>         افزودن حساب X (منتظر handle)
  *   ps:usepub:<channelId>:<user>  پیشنهاد حالت عمومی وقتی بات ادمین نیست
  *   ps:sd:<channelId>:<min>     تأخیر پیش‌فرض برای همان منبع
+ *   ps:dc:<scope>               ورود تأخیر سفارشی (r/p یا s<targetChannelId>)
  *   ps:dp:<scope>               انتخاب تأخیر/زمان  (scope = r<sourceId> یا p<postId>)
  *   ps:ds:<scope>:<min>         اعمال مقدار
  *   ps:tog:<sourceId>           روشن/خاموش کردن قانون
@@ -40,12 +41,21 @@ import {
 	queueManualPost,
 	unsupportedReason,
 } from '../capturePost.js';
-import { computePublishAt, DEFAULT_DELAY_MINUTES, formatDelay, SECONDS_PER_MINUTE } from '../../core/schedule/timing.js';
+import {
+	computePublishAt,
+	DEFAULT_DELAY_MINUTES,
+	formatDelay,
+	isValidDelayMinutes,
+	parseDelayInput,
+	SECONDS_PER_MINUTE,
+	toPersianDigits,
+} from '../../core/schedule/timing.js';
 import { latestMessageId, isValidChannelUsername, normalizeUsername, publicSourceChannelId } from '../../core/schedule/publicFeed.js';
 import { fetchPublicFeed } from '../publicFeed.js';
 import { isValidXHandle, normalizeXHandle, xSourceChannelId } from '../../core/sources/x.js';
 import { fetchXTimeline, isXSourcesEnabled, resolveXProvider, X_NOT_CONFIGURED_MESSAGE, X_SUSPENDED_MESSAGE } from '../xSource.js';
 import { upsertXSource } from '../db/postQueue.js';
+import { consumeSetting, getSetting, setSetting } from '../db/settings.js';
 import { getChannelByTelegramId, getChannels, isUserChannelAdmin } from '../db/channels.js';
 import {
 	clearCaptureSession,
@@ -54,6 +64,7 @@ import {
 	cancelPost,
 	deleteSourceRule,
 	findUserSessions,
+	findCaptureSession,
 	findManualAlbum,
 	getLastPublished,
 	getPost,
@@ -83,6 +94,9 @@ import {
 	awaitingEditText,
 	channelScheduleKeyboard,
 	channelScheduleText,
+	CUSTOM_DELAY_HEADING,
+	CUSTOM_DELAY_INSTRUCTIONS,
+	customDelayPromptText,
 	delayPickerKeyboard,
 	delayPickerText,
 	helpText,
@@ -105,6 +119,29 @@ import { getForwardedChannel } from './channels.js';
 
 /** عمر جلسه‌های «منتظر فوروارد» و «منتظر متن» */
 const SESSION_TTL_SECONDS = 15 * SECONDS_PER_MINUTE;
+
+const delayPromptKey = (userId: number) => `schedule_delay_prompt:${userId}`;
+const DELAY_SCOPE = /^[rps]-?\d+$/;
+
+type DelayPrompt = { scope: string; messageId: number; expiresAt: number };
+type DelayTarget = { kind: 'r' | 'p' | 's'; id: number; targetChannelId: number; name: string };
+
+function readDelayPrompt(raw: string | null): DelayPrompt | null {
+	try {
+		const prompt = JSON.parse(raw ?? 'null');
+		if (
+			typeof prompt?.scope === 'string' &&
+			DELAY_SCOPE.test(prompt.scope) &&
+			Number.isSafeInteger(prompt.messageId) &&
+			Number.isSafeInteger(prompt.expiresAt)
+		) {
+			return prompt;
+		}
+	} catch {
+		// An unreadable stored prompt cannot authorize a change.
+	}
+	return null;
+}
 
 function nowSeconds(): number {
 	return Math.floor(Date.now() / 1000);
@@ -218,20 +255,8 @@ export function postSchedulerFeature(
 
 	/** انتخاب تأخیر پیش‌فرض قبل از فوروارد کردن پست */
 	bot.callbackQuery(/^ps:sd:(-?\d+):(\d+)$/, async (ctx) => {
-		const channelId = Number(ctx.match[1]);
-		const minutes = Number(ctx.match[2]);
-		if (!(await canManage(db, channelId, ctx.from?.id))) return toast(ctx, 'دسترسی ندارید.');
-
-		const now = nowSeconds();
-		await startCaptureSession(db, {
-			userId: ctx.from.id,
-			targetChannelId: channelId,
-			mode: 'source',
-			delayMinutes: minutes,
-			expiresAt: now + SESSION_TTL_SECONDS,
-		});
-
-		return toast(ctx, `تأخیر ${formatDelay(minutes)} ثبت شد؛ حالا یک پست از کانال مبدأ فوروارد کن.`);
+		const scope = `s${ctx.match[1]}`;
+		await applyPreset(ctx, scope, Number(ctx.match[2]));
 	});
 
 	// ── کپی دستی ──
@@ -438,31 +463,91 @@ export function postSchedulerFeature(
 		return renderScreen(ctx, delayPickerText('post', null, nowSeconds()), delayPickerKeyboard(scope, 'post'));
 	});
 
-	bot.callbackQuery(/^ps:ds:([rp]-?\d+):(\d+)$/, async (ctx) => {
-		const scope = ctx.match[1]!;
-		const minutes = Number(ctx.match[2]);
+	async function delayTarget(ctx: Context, scope: string, requireCapture = false): Promise<DelayTarget | string> {
+		const id = Number(scope.slice(1));
+		if (!Number.isSafeInteger(id)) return 'شناسه نامعتبر است.';
+		const kind = scope[0];
+		if (kind !== 'r' && kind !== 'p' && kind !== 's') return 'شناسه نامعتبر است.';
+		let targetChannelId = id;
+		let name = String(id);
+		if (kind === 'r') {
+			const rule = await getSourceRule(db, id);
+			if (!rule) return 'این منبع پیدا نشد.';
+			targetChannelId = rule.targetChannelId;
+			name = rule.sourceTitle ?? rule.sourceUsername ?? name;
+		} else if (kind === 'p') {
+			const post = await getPost(db, id);
+			if (!post) return 'پست پیدا نشد.';
+			targetChannelId = post.targetChannelId;
+		}
+		if (!(await canManage(db, targetChannelId, ctx.from?.id))) return 'دسترسی ندارید.';
+		if (kind === 's' && requireCapture) {
+			const capture = await findCaptureSession(db, ctx.from!.id, nowSeconds());
+			if (capture?.mode !== 'source' || capture.targetChannelId !== id) return 'دوباره «افزودن منبع» را باز کن.';
+		}
+		return { kind, id, targetChannelId, name };
+	}
+
+	async function applyDelay(ctx: Context, target: DelayTarget, minutes: number, now: number) {
+		const notify = (message: string, alert = false) =>
+			ctx.callbackQuery ? (alert ? toastAlert(ctx, message) : toast(ctx, message)) : ctx.reply(message);
+		if (target.kind === 's') {
+			await startCaptureSession(db, {
+				userId: ctx.from!.id,
+				targetChannelId: target.id,
+				mode: 'source',
+				delayMinutes: minutes,
+				expiresAt: now + SESSION_TTL_SECONDS,
+			});
+			return notify(`تأخیر ${formatDelay(minutes)} ثبت شد؛ حالا یک پست از کانال مبدأ فوروارد کن.`);
+		}
+		if (target.kind === 'r') {
+			await setRuleDelay(db, target.id, minutes, now);
+			await notify(`تأخیر روی ${formatDelay(minutes)} تنظیم شد.`);
+			return openChannel(ctx, target.targetChannelId);
+		}
+		if (!(await reschedulePost(db, target.id, computePublishAt(now, minutes), now))) {
+			return notify('این پست در وضعیت قابل زمان‌بندی نیست. اگر نتیجهٔ انتشار نامعلوم است، کانال را بررسی کن.', true);
+		}
+		await notify(`برای ${formatDelay(minutes)} دیگر زمان‌بندی شد.`);
+		return openPost(ctx, target.id);
+	}
+
+	async function applyPreset(ctx: Context, scope: string, minutes: number) {
+		const target = await delayTarget(ctx, scope);
+		if (typeof target === 'string') return toast(ctx, target);
 		const now = nowSeconds();
+		if (!isValidDelayMinutes(minutes, now)) return toastAlert(ctx, 'این مدت قابل زمان‌بندی نیست.');
+		const key = delayPromptKey(ctx.from!.id);
+		const raw = await getSetting(db, key);
+		if (raw && readDelayPrompt(raw)?.scope === scope) await consumeSetting(db, key, raw);
+		return applyDelay(ctx, target, minutes, now);
+	}
 
-		if (scope.startsWith('r')) {
-			const sourceId = Number(scope.slice(1));
-			const rule = await getSourceRule(db, sourceId);
-			if (!rule) return toast(ctx, 'این منبع پیدا نشد.');
-			if (!(await canManage(db, rule.targetChannelId, ctx.from?.id))) return toast(ctx, 'دسترسی ندارید.');
+	bot.callbackQuery(/^ps:ds:([rp]-?\d+):(\d+)$/, (ctx) => applyPreset(ctx, ctx.match[1]!, Number(ctx.match[2])));
 
-			await setRuleDelay(db, sourceId, minutes, now);
-			await toast(ctx, `تأخیر روی ${formatDelay(minutes)} تنظیم شد.`);
-			return openChannel(ctx, rule.targetChannelId);
-		}
-
-		const post = await getPost(db, Number(scope.slice(1)));
-		if (!post) return toast(ctx, 'پست پیدا نشد.');
-		if (!(await canManage(db, post.targetChannelId, ctx.from?.id))) return toast(ctx, 'دسترسی ندارید.');
-
-		if (!(await reschedulePost(db, post.id, computePublishAt(now, minutes), now))) {
-			return toastAlert(ctx, 'این پست در وضعیت قابل زمان‌بندی نیست. اگر نتیجهٔ انتشار نامعلوم است، کانال را بررسی کن.');
-		}
-		await toast(ctx, `برای ${formatDelay(minutes)} دیگر زمان‌بندی شد.`);
-		return openPost(ctx, post.id);
+	bot.callbackQuery(/^ps:dc:([rps]-?\d+)$/, async (ctx) => {
+		if (ctx.chat?.type !== 'private') return toastAlert(ctx, 'تأخیر سفارشی را در چت خصوصی بات وارد کن.');
+		const scope = ctx.match[1]!;
+		const target = await delayTarget(ctx, scope, true);
+		if (typeof target === 'string') return toastAlert(ctx, target);
+		await toast(ctx, 'مدت را در پاسخ به پیام بعدی بنویس.');
+		const label =
+			target.kind === 'p'
+				? `برای پست شمارهٔ ${toPersianDigits(target.id)}، از همین لحظه`
+				: target.kind === 'r'
+					? `برای پست‌های بعدیِ «${target.name}»`
+					: `برای منبع جدید کانال «${(await getChannelByTelegramId(db, target.id))?.title ?? target.name}»`;
+		const prompt = await ctx.reply(customDelayPromptText(label), { reply_markup: { force_reply: true } });
+		await setSetting(
+			db,
+			delayPromptKey(ctx.from.id),
+			JSON.stringify({
+				scope,
+				messageId: prompt.message_id,
+				expiresAt: nowSeconds() + SESSION_TTL_SECONDS,
+			} satisfies DelayPrompt),
+		);
 	});
 
 	// ── مدیریت قانون‌ها ──
@@ -649,6 +734,39 @@ export function postSchedulerFeature(
 		}
 		return pending;
 	};
+
+	// The custom delay prompt never captures an ordinary message or a different feature's input.
+	bot.on('message:text', async (ctx, next) => {
+		const reply = ctx.message.reply_to_message;
+		if (ctx.chat.type !== 'private' || reply?.from?.id !== ctx.me.id || !reply.text?.startsWith(`${CUSTOM_DELAY_HEADING}\n`)) {
+			return next();
+		}
+		const text = ctx.message.text.trim();
+		const cancel = /^\/cancel(?:@\w+)?$/i.test(text);
+		if (text.startsWith('/') && !cancel) return next();
+		const key = delayPromptKey(ctx.from.id);
+		const raw = await getSetting(db, key);
+		const prompt = readDelayPrompt(raw);
+		const now = nowSeconds();
+		const staleMessage = 'این درخواست دیگر فعال نیست؛ دوباره «تأخیر سفارشی» را بزن.';
+		if (!raw || !prompt || prompt.messageId !== reply.message_id) return ctx.reply(staleMessage);
+		if (prompt.expiresAt <= now) {
+			await consumeSetting(db, key, raw);
+			return ctx.reply(staleMessage);
+		}
+		if (cancel) {
+			return ctx.reply((await consumeSetting(db, key, raw)) ? 'تأخیر سفارشی لغو شد؛ چیزی تغییر نکرد.' : staleMessage);
+		}
+		const target = await delayTarget(ctx, prompt.scope, true);
+		if (typeof target === 'string') {
+			await consumeSetting(db, key, raw);
+			return ctx.reply(target);
+		}
+		const minutes = parseDelayInput(text, now);
+		if (minutes === null) return ctx.reply(`این مدت پذیرفته نشد. حداقل ۱ دقیقه وارد کن. ${CUSTOM_DELAY_INSTRUCTIONS}`);
+		if (!(await consumeSetting(db, key, raw))) return ctx.reply(staleMessage);
+		return applyDelay(ctx, target, minutes, now);
+	});
 
 	// ── دریافت متن ویرایش‌شده ──
 	// بعد از handler مربوط به pendingInput در menu ثبت می‌شود، پس فقط وقتی

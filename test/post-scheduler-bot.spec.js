@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { env } from 'cloudflare:test';
 import { createBot, executionCtxStorage } from '../src/telegram/bot.js';
+import { menuFeature } from '../src/telegram/features/menu.js';
+import { getPendingInput, setPendingInput } from '../src/telegram/db/pendingInput.js';
 import { postSchedulerFeature } from '../src/telegram/features/postScheduler.js';
 import { channelSuffixFeature } from '../src/telegram/features/channelSuffix.js';
 import { publishDuePosts } from '../src/telegram/publishQueue.js';
@@ -47,6 +49,7 @@ let memberStatus = 'administrator';
 /** @type {Array<{ method: string, payload: any }>} */
 let calls = [];
 let editFails = false;
+let nextReplyId = 1000;
 
 function fakeResult(method, payload) {
 	switch (method) {
@@ -58,7 +61,7 @@ function fakeResult(method, payload) {
 			return { status: memberStatus, user: BOT_INFO, can_post_messages: true };
 		case 'sendMessage':
 			return {
-				message_id: 50,
+				message_id: payload.reply_markup?.force_reply ? nextReplyId++ : 50,
 				date: 0,
 				chat: { id: payload.chat_id, type: payload.chat_id === USER.id ? 'private' : 'channel' },
 				text: payload.text,
@@ -209,6 +212,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
 	await resetScheduleTables(env.my_database);
+	await env.my_database.prepare("DELETE FROM bot_settings WHERE key LIKE 'schedule_delay_prompt:%'").run();
 	await env.my_database.exec('DELETE FROM channels;');
 	await env.my_database.exec('DELETE FROM channel_admins;');
 	memberStatus = 'administrator';
@@ -235,6 +239,18 @@ async function addSourceRule() {
 	await dispatch(bot, callbackUpdate(`ps:src:${TARGET}`));
 	await dispatch(bot, forwardedUpdate());
 	return bot;
+}
+
+async function requestDelay(bot, scope) {
+	const id = nextReplyId;
+	await dispatch(bot, callbackUpdate(`ps:dc:${scope}`));
+	const payload = lastCall('sendMessage').payload;
+	expect(payload.reply_markup.force_reply).toBe(true);
+	return { message_id: id, date: 0, chat: CHAT, from: BOT_INFO, text: payload.text };
+}
+
+function delayReply(text, prompt, extra = {}) {
+	return messageUpdate(text, { entities: undefined, reply_to_message: prompt, ...extra });
 }
 
 describe('screens', () => {
@@ -284,6 +300,23 @@ describe('adding a source channel', () => {
 		const check = calls.find((c) => c.method === 'getChatMember');
 		expect(check.payload.chat_id).toBe(SOURCE);
 		expect(bot).toBeTruthy();
+	});
+
+	it('accepts a custom delay during source setup and uses it for new posts', async () => {
+		const bot = await setupBot();
+		await dispatch(bot, callbackUpdate(`ps:src:${TARGET}`));
+		const prompt = await requestDelay(bot, `s${TARGET}`);
+		await dispatch(bot, delayReply('۲ هفته و ۳ ساعت', prompt));
+		await dispatch(bot, forwardedUpdate());
+		const minutes = 14 * 1440 + 180;
+		expect((await getSourceRule(env.my_database, SOURCE)).delayMinutes).toBe(minutes);
+		await dispatch(bot, channelPostUpdate());
+		const row = await env.my_database.prepare('SELECT publish_at, created_at FROM post_queue').first();
+		expect(row.publish_at - row.created_at).toBe(minutes * 60);
+		await publishDuePosts(env, { api: bot.api, now: row.publish_at - 1 });
+		expect(channelMessages()).toHaveLength(0);
+		await publishDuePosts(env, { api: bot.api, now: row.publish_at });
+		expect(channelMessages()).toHaveLength(1);
 	});
 
 	it('refuses a source channel where the bot is not an admin', async () => {
@@ -549,6 +582,100 @@ describe('queue management', () => {
 		await dispatch(bot, callbackUpdate(`ps:ds:r${SOURCE}:120`));
 
 		expect((await getSourceRule(env.my_database, SOURCE)).delayMinutes).toBe(120);
+	});
+
+	it('sets a long preset and a custom rule delay without rewriting existing queue times', async () => {
+		const { bot, postId } = await queueOne();
+		const before = (await getPost(env.my_database, postId)).publishAt;
+		await dispatch(bot, callbackUpdate(`ps:ds:r${SOURCE}:10080`));
+		expect((await getSourceRule(env.my_database, SOURCE)).delayMinutes).toBe(10080);
+		const prompt = await requestDelay(bot, `r${SOURCE}`);
+		await dispatch(bot, delayReply('1 day and nonsense', prompt));
+		expect(lastCall('sendMessage').payload.text).toContain('پذیرفته نشد');
+		expect((await getSourceRule(env.my_database, SOURCE)).delayMinutes).toBe(10080);
+		await dispatch(bot, delayReply('20 days 15 minutes', prompt));
+		expect((await getSourceRule(env.my_database, SOURCE)).delayMinutes).toBe(28815);
+		expect((await getPost(env.my_database, postId)).publishAt).toBe(before);
+		await dispatch(bot, channelPostUpdate({ messageId: 501 }));
+		const row = await env.my_database.prepare('SELECT publish_at, created_at FROM post_queue WHERE id <> ?').bind(postId).first();
+		expect(row.publish_at - row.created_at).toBe(28815 * 60);
+	});
+
+	it('reschedules a queued post using the exact custom duration and consumes the prompt once', async () => {
+		const { bot, postId } = await queueOne();
+		const prompt = await requestDelay(bot, `p${postId}`);
+		await dispatch(bot, delayReply('۱۵ روز و ۴ ساعت', prompt));
+		const after = await getPost(env.my_database, postId);
+		expect(after.publishAt - after.updatedAt).toBe((15 * 1440 + 240) * 60);
+		expect(after.status).toBe('scheduled');
+		await dispatch(bot, delayReply('۳ روز', prompt));
+		expect(lastCall('sendMessage').payload.text).toContain('دیگر فعال نیست');
+		expect((await getPost(env.my_database, postId)).publishAt).toBe(after.publishAt);
+	});
+
+	it('ignores unrelated messages and old or canceled prompts', async () => {
+		const { bot, postId } = await queueOne();
+		const before = (await getPost(env.my_database, postId)).publishAt;
+		const old = await requestDelay(bot, `p${postId}`);
+		const prompt = await requestDelay(bot, `p${postId}`);
+		await dispatch(bot, messageUpdate('۲ روز', { entities: undefined }));
+		await dispatch(bot, delayReply('۲ روز', { ...prompt, from: USER }));
+		await dispatch(bot, delayReply('۲ روز', old));
+		await dispatch(bot, delayReply('/cancel', prompt));
+		expect(lastCall('sendMessage').payload.text).toContain('لغو شد');
+		await dispatch(bot, delayReply('۲ روز', prompt));
+		expect((await getPost(env.my_database, postId)).publishAt).toBe(before);
+	});
+
+	it('does not accept a reply after the custom prompt expires', async () => {
+		const { bot, postId } = await queueOne();
+		const before = (await getPost(env.my_database, postId)).publishAt;
+		const prompt = await requestDelay(bot, `p${postId}`);
+		await env.my_database
+			.prepare("UPDATE bot_settings SET value = json_set(value, '$.expiresAt', 0) WHERE key = ?")
+			.bind(`schedule_delay_prompt:${USER.id}`)
+			.run();
+		await dispatch(bot, delayReply('۲ روز', prompt));
+		expect(lastCall('sendMessage').payload.text).toContain('دیگر فعال نیست');
+		expect((await getPost(env.my_database, postId)).publishAt).toBe(before);
+	});
+
+	it('checks current access again when applying a custom reply', async () => {
+		const { bot, postId } = await queueOne();
+		const before = (await getPost(env.my_database, postId)).publishAt;
+		const prompt = await requestDelay(bot, `p${postId}`);
+		await env.my_database.exec('DELETE FROM channel_admins');
+		await dispatch(bot, delayReply('۲ روز', prompt));
+		expect(lastCall('sendMessage').payload.text).toContain('دسترسی');
+		expect((await getPost(env.my_database, postId)).publishAt).toBe(before);
+	});
+
+	it('does not let an old prompt override a newer preset or reschedule a canceled post', async () => {
+		const { bot, postId } = await queueOne();
+		const prompt = await requestDelay(bot, `p${postId}`);
+		await dispatch(bot, callbackUpdate(`ps:ds:p${postId}:2880`));
+		const before = await getPost(env.my_database, postId);
+		await dispatch(bot, delayReply('۳ روز', prompt));
+		expect((await getPost(env.my_database, postId)).publishAt).toBe(before.publishAt);
+		const canceledPrompt = await requestDelay(bot, `p${postId}`);
+		await dispatch(bot, callbackUpdate(`ps:del:${postId}`));
+		await dispatch(bot, delayReply('۴ روز', canceledPrompt));
+		expect((await getPost(env.my_database, postId)).status).toBe('canceled');
+	});
+
+	it('routes a custom delay reply past an unrelated active menu input', async () => {
+		const bot = await setupBot((b) => {
+			menuFeature(b, env);
+			postSchedulerFeature(b, env);
+		});
+		await dispatch(bot, callbackUpdate(`ps:src:${TARGET}`));
+		await dispatch(bot, forwardedUpdate());
+		const prompt = await requestDelay(bot, `r${SOURCE}`);
+		const now = Math.floor(Date.now() / 1000);
+		await setPendingInput(env.my_database, USER.id, { type: 'suffix', channelId: TARGET, expiresAt: now + 60 });
+		await dispatch(bot, delayReply('۹ روز', prompt));
+		expect((await getSourceRule(env.my_database, SOURCE)).delayMinutes).toBe(12960);
+		expect((await getPendingInput(env.my_database, USER.id, now)).type).toBe('suffix');
 	});
 
 	it('toggles and deletes a rule', async () => {

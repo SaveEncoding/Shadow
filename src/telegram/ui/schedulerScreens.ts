@@ -187,13 +187,25 @@ export function addSourceText(targetTitle: string): string {
 	].join('\n');
 }
 
+export const CUSTOM_DELAY_HEADING = '⏱ تأخیر سفارشی';
+export const CUSTOM_DELAY_INSTRUCTIONS = 'در پاسخ به همین پیام مدت را بنویس. عددِ تنها یعنی دقیقه؛ مثل «۹۰» یا «۲ روز و ۳ ساعت».';
+
+export function customDelayPromptText(label: string): string {
+	return `${CUSTOM_DELAY_HEADING}\n${label}\n${CUSTOM_DELAY_INSTRUCTIONS}\nبرای لغو، در پاسخ \u2066/cancel\u2069 را بفرست.`;
+}
+
 export function addSourceKeyboard(channelId: number): InlineKeyboard {
 	const kb = new InlineKeyboard();
-	// سه گزینه‌ی ساده برای تأخیر پیش‌فرض؛ بعداً از صفحه‌ی منبع قابل تغییر است
 	for (const minutes of [15, 30, 60]) {
 		kb.text(`⏱ ${formatDelay(minutes)}`, `ps:sd:${channelId}:${minutes}`);
 	}
-	kb.row().text('🔙 بازگشت', `ps:c:${channelId}`);
+	kb.row()
+		.text('۲ روز', `ps:sd:${channelId}:2880`)
+		.text('۷ روز', `ps:sd:${channelId}:10080`)
+		.row()
+		.text(CUSTOM_DELAY_HEADING, `ps:dc:s${channelId}`)
+		.row()
+		.text('🔙 بازگشت', `ps:c:${channelId}`);
 	return kb;
 }
 
@@ -307,10 +319,10 @@ export function delayPickerText(scopeKind: 'rule' | 'post', currentMinutes: numb
 			'',
 			currentMinutes !== null ? `مقدار فعلی: <b>${formatDelay(currentMinutes)}</b>` : '',
 			'',
-			'<i>اگر می‌خواهی رأس ساعت مشخصی منتشر شود، بعد از رسیدن پست از «⏰ تغییر زمان» استفاده کن.</i>',
+			'<i>این تغییر فقط برای پست‌های تازه است. برای جابه‌جایی پستِ در صف، از «⏰ تغییر زمان» استفاده کن.</i>',
 		);
 	} else {
-		lines.push('زمان جدید را انتخاب کن:');
+		lines.push('فاصلهٔ زمانی تا انتشار را از همین لحظه انتخاب کن:');
 	}
 	return lines.filter(Boolean).join('\n');
 }
@@ -322,6 +334,7 @@ export function delayPickerKeyboard(scope: string, scopeKind: 'rule' | 'post'): 
 		if (index % 2 === 1) kb.row();
 	});
 	if (DELAY_PRESETS.length % 2 === 1) kb.row();
+	kb.text(CUSTOM_DELAY_HEADING, `ps:dc:${scope}`).row();
 	kb.text('🔙 بازگشت', scopeKind === 'rule' ? 'ps:h' : `ps:p:${scope.slice(1)}`);
 	return kb;
 }

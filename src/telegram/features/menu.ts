@@ -1,3 +1,4 @@
+import { CUSTOM_DELAY_HEADING } from '../ui/schedulerScreens.js';
 import type { Bot, Context } from 'grammy';
 import { UserService } from '../services/userService.js';
 import { getChannels, getChannelByTelegramId, isUserChannelAdmin, setOfficialSuffix, setSuffixSkipMarker } from '../db/channels.js';
@@ -269,6 +270,9 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 	bot.on('message:text', async (ctx: Context, next) => {
 		const message = ctx.message;
 		if (!message || ctx.chat?.type !== 'private' || !ctx.from?.id) return next();
+
+		const reply = message.reply_to_message;
+		if (reply?.from?.id === ctx.me.id && reply.text?.startsWith(`${CUSTOM_DELAY_HEADING}\n`)) return next();
 
 		const pending = await getPendingInput(env.my_database, ctx.from.id, Math.floor(Date.now() / 1000));
 		if (!pending) return next();

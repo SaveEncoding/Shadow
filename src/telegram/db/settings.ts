@@ -33,6 +33,12 @@ export async function setSetting(db: D1Database, key: string, value: string): Pr
 		.run();
 }
 
+/** Delete only the exact value read, so another update cannot consume a replacement. */
+export async function consumeSetting(db: D1Database, key: string, value: string): Promise<boolean> {
+	const result = await db.prepare('DELETE FROM bot_settings WHERE key = ? AND value = ?').bind(key, value).run();
+	return result.meta.changes === 1;
+}
+
 /** شناسه‌ی چت تلگرامِ لاگ خطا؛ `null` یعنی تنظیم نشده */
 export async function getErrorLogChatId(db: D1Database): Promise<number | null> {
 	const raw = await getSetting(db, SETTING_ERROR_LOG_CHAT_ID);
