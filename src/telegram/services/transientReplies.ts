@@ -1,4 +1,5 @@
 import { Api, GrammyError, type Context } from 'grammy';
+import { replyInContext } from './groupInteractions.js';
 import type { Env } from '../../types.js';
 import { claimTransientReplies, finishTransientReplies, queueTransientReply } from '../db/transientReplies.js';
 
@@ -17,7 +18,7 @@ type ReplyOptions = Pick<NonNullable<Parameters<Context['reply']>[1]>, 'parse_mo
 
 /** Only for new, standalone text replies that will never be edited into results or referenced by other flows. */
 export async function replyTransient(ctx: Context, db: D1Database, text: string, options?: ReplyOptions) {
-	const sent = await ctx.reply(text, options);
+	const sent = await replyInContext(ctx, text, options);
 	const chatId = ctx.chat?.id;
 	const botId = ctx.me.id;
 	if (
