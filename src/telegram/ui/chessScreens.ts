@@ -197,13 +197,21 @@ export function promotionKeyboard(from: number, to: number): InlineKeyboard {
 }
 
 /** صفحه‌ی خانه‌ی شطرنج */
-export function chessHomeText({ stats, activeGame }: { stats?: ChessStatsLike | null; activeGame?: { game: GameRecord } | null }): string {
+export function chessHomeText({
+	stats,
+	activeGame,
+	group = false,
+}: {
+	stats?: ChessStatsLike | null;
+	activeGame?: { game: GameRecord } | null;
+	group?: boolean;
+}): string {
 	const lines = [
 		'♟ <b>شطرنج</b>',
 		'',
 		'یک حالت بازی انتخاب کنید:',
 		'• 🤖 <b>با موتور</b> — چهار سطح سختی',
-		'• 👥 <b>دو نفره</b> — روی یک صفحه، مناسب گروه‌ها',
+		group ? '• 👥 <b>کنترل هر دو رنگ</b> — فقط بازکنندهٔ منو می‌تواند حرکت کند.' : '• 👥 <b>دو نفره</b> — روی یک صفحه',
 	];
 
 	if (activeGame) {
@@ -219,7 +227,10 @@ export function chessHomeText({ stats, activeGame }: { stats?: ChessStatsLike | 
 }
 
 /** کیبورد خانه‌ی شطرنج */
-export function chessHomeKeyboard({ activeGame }: { activeGame?: { game: GameRecord } | null } = {}): InlineKeyboard {
+export function chessHomeKeyboard({
+	activeGame,
+	group = false,
+}: { activeGame?: { game: GameRecord } | null; group?: boolean } = {}): InlineKeyboard {
 	const kb = sectionKeyboard('chess');
 	if (activeGame) kb.text('▶️ ادامه‌ی بازی', 'cg:resume').row();
 	kb.text(`${LEVEL_ICONS[1]} ${ENGINE_LEVELS[1]!.label}`, 'cg:l:1')
@@ -228,11 +239,10 @@ export function chessHomeKeyboard({ activeGame }: { activeGame?: { game: GameRec
 		.text(`${LEVEL_ICONS[3]} ${ENGINE_LEVELS[3]!.label}`, 'cg:l:3')
 		.text(`${LEVEL_ICONS[4]} ${ENGINE_LEVELS[4]!.label}`, 'cg:l:4')
 		.row()
-		.text('👥 دو نفره', 'cg:l:0')
-		.row()
-		.text('📊 آمار', 'cg:stats')
-		.text('🏠 منو', 'm:h');
-	return kb;
+		.text(group ? '👥 کنترل هر دو رنگ' : '👥 دو نفره', 'cg:l:0')
+		.row();
+	if (!group) kb.text('📊 آمار', 'cg:stats');
+	return kb.text('🏠 منو', 'm:h');
 }
 
 /** صفحه‌ی آمار */

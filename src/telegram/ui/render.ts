@@ -4,6 +4,7 @@
  */
 
 import type { Context, InlineKeyboard } from 'grammy';
+import { isGroup, replyInGroup } from '../services/groupInteractions.js';
 import { errorText } from '../utils/errorInfo.js';
 declare module 'grammy' {
 	interface Context {
@@ -12,7 +13,7 @@ declare module 'grammy' {
 }
 
 export async function prepareKeyboard(ctx: Context, keyboard: InlineKeyboard): Promise<InlineKeyboard> {
-	return ctx.decorateSectionKeyboard ? ctx.decorateSectionKeyboard(keyboard) : keyboard;
+	return !isGroup(ctx) && ctx.decorateSectionKeyboard ? ctx.decorateSectionKeyboard(keyboard) : keyboard;
 }
 
 /** همان گزینه‌هایی که هر دو مسیر edit/reply نیاز دارند */
@@ -54,7 +55,8 @@ export async function renderScreen(
 		}
 	}
 
-	await ctx.reply(text, opts);
+	if (isGroup(ctx)) await replyInGroup(ctx, text, opts, keyboard ? 'buttons' : undefined);
+	else await ctx.reply(text, opts);
 	return { edited: false };
 }
 
