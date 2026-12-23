@@ -230,7 +230,8 @@ export function chessHomeText({
 export function chessHomeKeyboard({
 	activeGame,
 	group = false,
-}: { activeGame?: { game: GameRecord } | null; group?: boolean } = {}): InlineKeyboard {
+	groupStats = false,
+}: { activeGame?: { game: GameRecord } | null; group?: boolean; groupStats?: boolean } = {}): InlineKeyboard {
 	const kb = sectionKeyboard('chess');
 	if (activeGame) kb.text('▶️ ادامه‌ی بازی', 'cg:resume').row();
 	kb.text(`${LEVEL_ICONS[1]} ${ENGINE_LEVELS[1]!.label}`, 'cg:l:1')
@@ -241,7 +242,7 @@ export function chessHomeKeyboard({
 		.row()
 		.text(group ? '👥 کنترل هر دو رنگ' : '👥 دو نفره', 'cg:l:0')
 		.row();
-	if (!group) kb.text('📊 آمار', 'cg:stats');
+	if (!group || groupStats) kb.text('📊 آمار', 'cg:stats');
 	return kb.text('🏠 منو', 'm:h');
 }
 

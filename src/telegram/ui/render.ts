@@ -3,8 +3,8 @@
  * stays clean. Falls back to reply only when there is nothing to edit.
  */
 
-import type { Context, InlineKeyboard } from 'grammy';
-import { isGroup, replyInGroup } from '../services/groupInteractions.js';
+import { InlineKeyboard, type Context } from 'grammy';
+import { groupCallbackVisible, isGroup, replyInGroup } from '../services/groupInteractions.js';
 import { errorText } from '../utils/errorInfo.js';
 declare module 'grammy' {
 	interface Context {
@@ -13,7 +13,13 @@ declare module 'grammy' {
 }
 
 export async function prepareKeyboard(ctx: Context, keyboard: InlineKeyboard): Promise<InlineKeyboard> {
-	return !isGroup(ctx) && ctx.decorateSectionKeyboard ? ctx.decorateSectionKeyboard(keyboard) : keyboard;
+	const group = isGroup(ctx);
+	const customized = ctx.decorateSectionKeyboard && (!group || ctx.groupManager) ? await ctx.decorateSectionKeyboard(keyboard) : keyboard;
+	if (!group) return customized;
+	const rows = customized.inline_keyboard
+		.map((row) => row.filter((button) => !('callback_data' in button) || groupCallbackVisible(ctx, button.callback_data)))
+		.filter((row) => row.length);
+	return new InlineKeyboard(rows);
 }
 
 /** همان گزینه‌هایی که هر دو مسیر edit/reply نیاز دارند */
@@ -42,7 +48,8 @@ export async function renderScreen(
 
 	if (ctx.callbackQuery?.message) {
 		try {
-			await ctx.editMessageText(text, opts);
+			// Explicitly clear the old group menu when no public features are enabled.
+			await ctx.editMessageText(text, !keyboard && isGroup(ctx) ? { ...opts, reply_markup: { inline_keyboard: [] } } : opts);
 			return { edited: true };
 		} catch (err) {
 			const desc = errorText(err, '');

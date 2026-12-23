@@ -369,7 +369,7 @@ export function queueKeyboard(posts: QueuePost[], channelId: number): InlineKeyb
 	return kb;
 }
 
-export function postDetailText(post: QueuePost, channelTitle: string, now: number): string {
+export function postDetailText(post: QueuePost, channelTitle: string, now: number, showDiagnostics = true): string {
 	const lines = ['🔎 <b>جزئیات پست</b>', '', `${statusLabel(post.status)} — مقصد: <b>${escapeHtml(channelTitle)}</b>`];
 
 	if (post.status === 'scheduled' || post.status === 'collecting') {
@@ -380,7 +380,11 @@ export function postDetailText(post: QueuePost, channelTitle: string, now: numbe
 		lines.push(`✅ منتشر شده در ${formatTehran(post.publishedAt)}`);
 	}
 	if (post.status === 'failed' && post.lastError) {
-		lines.push(`⚠️ خطا: <code>${escapeHtml(post.lastError.slice(0, 200))}</code>`);
+		lines.push(
+			showDiagnostics
+				? `⚠️ خطا: <code>${escapeHtml(post.lastError.slice(0, 200))}</code>`
+				: '⚠️ انتشار انجام نشد. برای جزئیات خطا، صف را در چت خصوصی باز کنید.',
+		);
 	}
 
 	if (post.sourceChannelId) {
