@@ -797,17 +797,18 @@ it('renders group-specific colors for ordinary members while keeping feature swi
 	const { editButtonLayout } = await import('../src/telegram/db/buttonLayouts.js');
 	const { setGroupVisibility } = await import('../src/telegram/db/groupVisibility.js');
 	await editButtonLayout(db, 'p', 'home', 0, { type: 'style', id: 'chess', style: 'danger' });
-	await editButtonLayout(db, 'g', 'home', 0, { type: 'style', id: 'chess', style: 'success' });
+	await editButtonLayout(db, 'g', 'home', 0, { type: 'style', id: 'chess', style: 'primary' });
 	await editButtonLayout(db, 'g', 'home', 1, { type: 'visibility', id: 'echo', hidden: true });
 	await editButtonLayout(db, 'g', 'home', 2, { type: 'add', destination: 'help', label: 'Group help shortcut' });
-	await editButtonLayout(db, 'g', 'home', 3, { type: 'style', id: 'a3', style: 'primary' });
+	await editButtonLayout(db, 'g', 'home', 3, { type: 'style', id: 'a3', style: 'danger' });
 	await editButtonLayout(db, 'g', 'home', 4, { type: 'add', destination: 'admin', label: 'Private admin shortcut' });
 	await t.message('Shadow');
 	const menu = t.sends().at(-1);
 	const button = (menu, callback_data) => menu.reply_markup.inline_keyboard.flat().find((b) => b.callback_data === callback_data);
-	expect(button(menu, 'cg:h').style).toBe('success');
+	expect(button(menu, 'cg:h').style).toBe('primary');
+	expect(button(menu, 'g:help').style).toBe('primary');
 	expect(button(menu, 'g:echo')).toBeUndefined();
-	expect(button(menu, 'm:hp')).toEqual({ text: 'Group help shortcut', callback_data: 'm:hp', style: 'primary' });
+	expect(button(menu, 'm:hp')).toEqual({ text: 'Group help shortcut', callback_data: 'm:hp', style: 'danger' });
 	expect(button(menu, 'm:ad')).toBeUndefined();
 	t.clear();
 	await t.tap('m:hp', menu, bob);
@@ -821,7 +822,7 @@ it('renders group-specific colors for ordinary members while keeping feature swi
 	const disabled = t.sends().at(-1);
 	expect(button(disabled, 'm:hp')).toBeUndefined();
 	expect(button(disabled, 'g:help')).toBeUndefined();
-	expect(button(disabled, 'cg:h').style).toBe('success');
+	expect(button(disabled, 'cg:h').style).toBe('primary');
 });
 
 it('keeps the group preview and Exit owner-bound and cancels the pending label for that editor in its topic', async () => {

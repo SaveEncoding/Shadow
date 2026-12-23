@@ -202,6 +202,20 @@ describe('game screen', () => {
 });
 
 describe('labels and helpers', () => {
+	it('distinguishes selectable pieces, legal moves, information and undo', () => {
+		const position = positionOf(newGame());
+		const selected = parseSquare('e2');
+		const targets = legalMoves(position).filter((move) => move.from === selected);
+		const styles = (keyboard) => new Map(keyboard.inline_keyboard.flat().map((b) => [b.callback_data, b.style]));
+		expect(styles(boardKeyboard({ position })).get(`cg:s:${selected}`)).toBe('success');
+		const selectedBoard = styles(boardKeyboard({ position, selected, targets }));
+		expect(selectedBoard.get(`cg:m:${selected}-${parseSquare('e4')}`)).toBe('success');
+		expect(selectedBoard.get(`cg:s:${parseSquare('e7')}`)).toBe('primary');
+		expect(selectedBoard.get('cg:p')).toBe('primary');
+		expect(selectedBoard.get('cg:x')).toBe('danger');
+		expect(selectedBoard.get('cg:u')).toBe('danger');
+	});
+
 	it('maps reasons to Persian', () => {
 		expect(reasonLabel('checkmate')).toBe('مات');
 		expect(reasonLabel('threefold')).toContain('سه‌باره');
