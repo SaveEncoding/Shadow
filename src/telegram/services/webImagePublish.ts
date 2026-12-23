@@ -50,19 +50,6 @@ export async function prepareWebImagePlan(
 	if (post.items.some((item, index) => !urls[index] || (item.kind !== 'photo' && item.kind !== 'video'))) {
 		return { kind: 'unsupported', reason: 'لینک فایل یکی از رسانه‌ها در دسترس نیست؛ پست ناقص یا با کیفیت پایین‌تر ارسال نشد.' };
 	}
-	const plan = buildPublishPlan(
-		{
-			...post,
-			items: post.items.map((item, index) => ({
-				...item,
-				kind: mode === 'document' ? 'document' : item.kind,
-				fileId: null,
-				extra: { ...(mode === 'inline' && item.kind === 'video' ? item.extra : null), sourceUrl: urls[index] },
-			})),
-		},
-		post.targetChannelId,
-	);
-	if (plan.method === 'unsupported') return { kind: 'unsupported', reason: plan.reason };
 
 	// Download all members before sending anything to the target. The same trusted
 	// hosts, redirect rules, content checks and byte budget as the existing fallback apply.
@@ -82,13 +69,28 @@ export async function prepareWebImagePlan(
 		files.push(new InputFile(result.data, `item-${index + 1}.${result.extension}`));
 	}
 
+	return prepareDownloadedWebPlan(post, mode, files);
+}
+
+/** Use the same Bot API send plan for Web and authenticated source bytes. */
+export function prepareDownloadedWebPlan(post: QueuePost, mode: WebImageMode, files: InputFile[]): WebImagePlan {
+	if (files.length !== post.items.length || files.length === 0) return { kind: 'unsupported', reason: 'رسانه‌های پست کامل نیستند.' };
+	const plan = buildPublishPlan(
+		{
+			...post,
+			items: post.items.map((item) => ({
+				...item,
+				kind: mode === 'document' ? 'document' : item.kind,
+				fileId: null,
+				extra: { ...(mode === 'inline' && item.kind === 'video' ? item.extra : null), sourceUrl: null },
+			})),
+		},
+		post.targetChannelId,
+		files,
+	);
+	if (plan.method === 'unsupported') return { kind: 'unsupported', reason: plan.reason };
+
 	const step = plan.method === 'sequence' ? plan.steps[0]! : plan;
-	if (step.method === 'sendMediaGroup') {
-		const entries = step.args[1] as Record<string, unknown>[];
-		step.args[1] = entries.map((entry, index) => ({ ...entry, media: files[index] }));
-	} else {
-		step.args[1] = files[0];
-		if (mode === 'document') step.args[2] = { ...(step.args[2] as Record<string, unknown>), disable_content_type_detection: true };
-	}
+	if (step.method === 'sendDocument') step.args[2] = { ...(step.args[2] as Record<string, unknown>), disable_content_type_detection: true };
 	return { kind: 'ready', plan };
 }

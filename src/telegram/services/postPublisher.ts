@@ -11,6 +11,7 @@
  *   - یک مسیر کد به‌جای دو مسیر (کپی دست‌نخورده و ارسال ویرایش‌شده).
  */
 
+import type { InputFile } from 'grammy';
 import type { PostItem, QueuePost } from '../../core/schedule/types.js';
 import { MAX_CAPTION_LENGTH, splitTextWithEntities } from '../../core/text/split.js';
 import type { HtmlTextEntity } from '../../core/text/htmlToEntities.js';
@@ -116,8 +117,12 @@ function textPlan(chatId: number, text: string, entities: unknown[]): SingleStep
 	return { method: 'sendMessage', args: [chatId, text, other], items: 1 };
 }
 
-export function buildPublishPlan(post: QueuePost, targetChannelId: number): PublishPlan {
+export function buildPublishPlan(post: QueuePost, targetChannelId: number, uploaded?: readonly InputFile[]): PublishPlan {
 	const items = post.items;
+	if (uploaded && (uploaded.length !== items.length || items.some((item, i) => item.kind === 'text' || !uploaded[i]))) {
+		return { method: 'unsupported', reason: 'رسانه‌های پست کامل نیستند.', items: items.length };
+	}
+	const refAt = (item: PostItem, i: number) => uploaded?.[i] ?? mediaRef(item);
 
 	if (items.length === 0) {
 		return { method: 'unsupported', reason: 'این پست محتوای قابل ارسالی ندارد.', items: 0 };
@@ -149,7 +154,7 @@ export function buildPublishPlan(post: QueuePost, targetChannelId: number): Publ
 	// ── پست تک‌آیتمی رسانه‌ای ──
 	if (items.length === 1) {
 		const method = SINGLE_MEDIA_METHOD[first.kind];
-		const ref = mediaRef(first);
+		const ref = refAt(first, 0);
 		if (!method || !ref) {
 			return { method: 'unsupported', reason: 'این نوع رسانه پشتیبانی نمی‌شود.', items: 1 };
 		}
@@ -186,7 +191,7 @@ export function buildPublishPlan(post: QueuePost, targetChannelId: number): Publ
 		return { method: 'unsupported', reason: 'انواع رسانهٔ آلبوم برای ارسال یکجا با هم سازگار نیستند.', items: items.length };
 	}
 
-	const missingRef = items.find((item) => !mediaRef(item));
+	const missingRef = items.find((item, i) => !refAt(item, i));
 	if (missingRef) {
 		return { method: 'unsupported', reason: 'یکی از رسانه‌های آلبوم مرجعی برای ارسال ندارد.', items: items.length };
 	}
@@ -206,7 +211,7 @@ export function buildPublishPlan(post: QueuePost, targetChannelId: number): Publ
 
 	const media = items.map((item, index) => {
 		const type = item.kind;
-		const entry: Record<string, unknown> = { type, media: mediaRef(item) };
+		const entry: Record<string, unknown> = { type, media: refAt(item, index) };
 		if (index === 0 && albumCaption) {
 			// سقف کپشن ۱۰۲۴ است؛ بیشتر از آن در پیام جدا نمی‌گنجد
 			entry.caption = albumCaption.text;
