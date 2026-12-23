@@ -15,7 +15,16 @@ export const SECONDS_PER_DAY = 86_400;
 export const TEHRAN_OFFSET_SECONDS = 3.5 * SECONDS_PER_HOUR;
 
 export const MIN_DELAY_MINUTES = 1;
-export const MAX_DELAY_MINUTES = 10_080; // یک هفته
+// Latest UTC instant with a Tehran date inside the Jalali calendar's supported range.
+const MAX_PUBLISH_AT = Date.UTC(3798, 0, 1) / 1000 - TEHRAN_OFFSET_SECONDS - 1;
+
+export function maxDelayMinutes(nowSeconds: number): number {
+	return Math.floor((MAX_PUBLISH_AT - nowSeconds) / SECONDS_PER_MINUTE);
+}
+
+export function isValidDelayMinutes(minutes: number, nowSeconds: number): boolean {
+	return Number.isSafeInteger(minutes) && minutes >= MIN_DELAY_MINUTES && minutes <= maxDelayMinutes(nowSeconds);
+}
 
 /** گزینه‌های آماده در UI */
 export const DELAY_PRESETS: ReadonlyArray<{ minutes: number; label: string }> = [
@@ -26,6 +35,9 @@ export const DELAY_PRESETS: ReadonlyArray<{ minutes: number; label: string }> = 
 	{ minutes: 180, label: '۳ ساعت' },
 	{ minutes: 720, label: '۱۲ ساعت' },
 	{ minutes: 1440, label: '۲۴ ساعت' },
+	{ minutes: 2880, label: '۲ روز' },
+	{ minutes: 4320, label: '۳ روز' },
+	{ minutes: 10080, label: '۷ روز' },
 ];
 
 export const DEFAULT_DELAY_MINUTES = 30;
@@ -41,28 +53,50 @@ export const STUCK_PUBLISH_SECONDS = 10 * SECONDS_PER_MINUTE;
 
 export const MAX_PUBLISH_ATTEMPTS = 3;
 
-export function clampDelayMinutes(minutes: number): number {
-	if (!Number.isFinite(minutes)) return DEFAULT_DELAY_MINUTES;
-	const rounded = Math.round(minutes);
-	if (rounded < MIN_DELAY_MINUTES) return MIN_DELAY_MINUTES;
-	if (rounded > MAX_DELAY_MINUTES) return MAX_DELAY_MINUTES;
-	return rounded;
+export function clampDelayMinutes(minutes: number, nowSeconds: number): number {
+	const value = Number.isFinite(minutes) ? Math.round(minutes) : DEFAULT_DELAY_MINUTES;
+	return Math.min(maxDelayMinutes(nowSeconds), Math.max(MIN_DELAY_MINUTES, value));
 }
 
 /** زمان انتشار = الان + تأخیر */
 export function computePublishAt(nowSeconds: number, delayMinutes: number): number {
-	return nowSeconds + clampDelayMinutes(delayMinutes) * SECONDS_PER_MINUTE;
+	return nowSeconds + clampDelayMinutes(delayMinutes, nowSeconds) * SECONDS_PER_MINUTE;
+}
+
+/** A bare integer means minutes; duration components can be given once each. */
+export function parseDelayInput(raw: string, nowSeconds: number): number | null {
+	if (raw.length > 100) return null;
+	let text = normalizeDigits(raw.trim());
+	if (/^\d+$/.test(text)) {
+		const minutes = Number(text);
+		return isValidDelayMinutes(minutes, nowSeconds) ? minutes : null;
+	}
+
+	const seenUnits = new Set<number>();
+	let minutes = 0;
+	while (text) {
+		const part = /^(\d+)\s*(?:(هفته|weeks?|w)|(روز|days?|d)|(ساعت|hours?|hrs?|h)|(دقیقه|minutes?|mins?|m))(?=\s|\d|$)/i.exec(text);
+		if (!part) return null;
+		const factor = part[2] ? 10_080 : part[3] ? 1440 : part[4] ? 60 : 1;
+		if (seenUnits.has(factor)) return null;
+		seenUnits.add(factor);
+		minutes += Number(part[1]) * factor;
+		text = text.slice(part[0].length).replace(/^(?:\s+و\s+|\s+)/, '');
+	}
+	return isValidDelayMinutes(minutes, nowSeconds) ? minutes : null;
 }
 
 /** «۳۰ دقیقه»، «۲ ساعت»، «۱ روز» */
 export function formatDelay(minutes: number): string {
-	const value = clampDelayMinutes(minutes);
-	if (value < 60) return `${toPersianDigits(value)} دقیقه`;
-	if (value % 1440 === 0) return `${toPersianDigits(value / 1440)} روز`;
-	if (value % 60 === 0) return `${toPersianDigits(value / 60)} ساعت`;
-	const hours = Math.floor(value / 60);
+	const value = Number.isFinite(minutes) ? Math.max(MIN_DELAY_MINUTES, Math.round(minutes)) : DEFAULT_DELAY_MINUTES;
+	const parts = [];
+	const days = Math.floor(value / 1440);
+	const hours = Math.floor((value % 1440) / 60);
 	const rest = value % 60;
-	return `${toPersianDigits(hours)} ساعت و ${toPersianDigits(rest)} دقیقه`;
+	if (days) parts.push(`${toPersianDigits(days)} روز`);
+	if (hours) parts.push(`${toPersianDigits(hours)} ساعت`);
+	if (rest) parts.push(`${toPersianDigits(rest)} دقیقه`);
+	return parts.join(' و ');
 }
 
 /** «۳ دقیقه پیش» / «۴۵ دقیقه دیگر» / «الان» */
