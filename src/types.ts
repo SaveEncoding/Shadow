@@ -13,4 +13,10 @@ export interface Env {
 	X_RSS_TEMPLATE?: string;
 	/** «1» = منابع X روشن؛ پیش‌فرض خاموش (تعلیق) */
 	X_SOURCES_ENABLED?: string;
+	/** Empty by default. Comma-separated public Telegram source usernames. */
+	MTPROTO_PUBLIC_SOURCES?: string;
+	MTPROTO_READER_URL?: string;
+	MTPROTO_READER_TOKEN?: string;
+	MTPROTO_READER_ACCESS_CLIENT_ID?: string;
+	MTPROTO_READER_ACCESS_CLIENT_SECRET?: string;
 }
