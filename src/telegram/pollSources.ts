@@ -181,7 +181,7 @@ async function captureFeedPost(
 				text: null,
 				entities: null,
 				// اگر file_id نگرفتیم، زمان انتشار خود URL را می‌فرستیم
-				extra: { sourceUrl: asset.url },
+				extra: { sourceUrl: asset.url, telegramMessageId: asset.telegramMessageId ?? (media.length === 1 ? post.messageId : undefined) },
 			});
 			extraPatches.push({ sourceUrl: asset.url, width: spooled?.width, height: spooled?.height });
 		}
