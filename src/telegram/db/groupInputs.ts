@@ -89,6 +89,22 @@ export async function consumeGroupInput(
 	return row !== null;
 }
 
+/** Exit only cancels the label prompt belonging to this owner, topic and editor message. */
+export async function cancelGroupButtonPrompt(db: D1Database, menu: GroupMessage, userId: number): Promise<void> {
+	try {
+		await db
+			.prepare(
+				`DELETE FROM ui_group_inputs
+				 WHERE bot_id = ? AND chat_id = ? AND thread_id = ? AND user_id = ? AND kind = 'button'
+				 AND json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.menuMessageId') = ?`,
+			)
+			.bind(menu.botId, menu.chatId, menu.threadId, userId, menu.messageId)
+			.run();
+	} catch (err) {
+		if (!MISSING.test(String(err))) throw err;
+	}
+}
+
 export async function pruneGroupInputs(db: D1Database, now = Date.now()) {
 	try {
 		await db
