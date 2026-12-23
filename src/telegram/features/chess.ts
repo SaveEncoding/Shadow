@@ -254,7 +254,7 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 		return renderScreen(
 			ctx,
 			chessHomeText({ stats, activeGame, group }),
-			chessHomeKeyboard({ activeGame, group, groupStats: ctx.groupManager }),
+			chessHomeKeyboard({ hasActiveGame: Boolean(activeGame), group, groupStats: ctx.groupManager }),
 		);
 	};
 

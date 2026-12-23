@@ -2,35 +2,13 @@ import { GrammyError, type Bot, type Context } from 'grammy';
 import { isGroup, privateUrl, replyInGroup, sendGroupEcho } from '../services/groupInteractions.js';
 import { isShadowNameCall } from '../utils/shadowName.js';
 import { renderScreen, toast } from '../ui/render.js';
-import { GROUP_HOME_BUTTONS, sectionKeyboard } from '../ui/buttonSections.js';
+import { sectionKeyboard } from '../ui/buttonSections.js';
+import { groupHomeKeyboard } from '../ui/screens.js';
 
-function home(ctx: Context) {
+export function renderGroupHome(ctx: Context) {
 	const visibility = ctx.groupVisibility;
 	if (!visibility) return;
-	const menu = sectionKeyboard('home');
-	const add = (...ids: (keyof typeof GROUP_HOME_BUTTONS)[]) => {
-		for (const id of ids) {
-			const { label, callback } = GROUP_HOME_BUTTONS[id];
-			menu.text(label, callback);
-		}
-	};
-	if (visibility.chess) add('chess');
-	if (visibility.echo) add('echo');
-	if (visibility.help) {
-		if (visibility.chess || visibility.echo) menu.row();
-		add('help');
-	}
 	const publicFeatures = visibility.chess || visibility.echo || visibility.help;
-	if (ctx.groupManager) {
-		if (publicFeatures) menu.row();
-		add('channels', 'add');
-		menu.row();
-		add('schedule');
-		menu.row();
-		add('stats', 'settings');
-		menu.row();
-		add('admin');
-	}
 	const hasFeatures = publicFeatures || ctx.groupManager;
 	const groupWarning = ctx.groupManager
 		? 'همهٔ اعضای گروه خروجی‌های شدو، از جمله اطلاعات کانال و پیش‌نویس‌هایی را که باز می‌کنید، می‌بینند.'
@@ -41,7 +19,7 @@ function home(ctx: Context) {
 	return renderScreen(
 		ctx,
 		`🏠 <b>Shadow در گروه</b>\n\n${introduction}\n\n${groupWarning} برای اطلاعات محرمانه، <a href="${privateUrl(ctx)}">گفت‌وگوی خصوصی</a> را باز کنید.`,
-		hasFeatures ? menu : null,
+		hasFeatures ? groupHomeKeyboard(visibility, Boolean(ctx.groupManager)) : null,
 	);
 }
 
@@ -76,8 +54,8 @@ function echoPrompt(ctx: Context, replyTo = ctx.message?.message_id) {
 
 export function groupChatFeature(bot: Bot): void {
 	const group = bot.filter(isGroup);
-	group.command('start', home);
-	group.on('message:text').filter((ctx) => !ctx.groupInput && isShadowNameCall(ctx), home);
+	group.command('start', renderGroupHome);
+	group.on('message:text').filter((ctx) => !ctx.groupInput && isShadowNameCall(ctx), renderGroupHome);
 	group.command('help', help);
 	group.command('echo', async (ctx) => {
 		const text = ctx.match.trim();
@@ -85,7 +63,7 @@ export function groupChatFeature(bot: Bot): void {
 		if (text.length > 4000) return replyInGroup(ctx, 'متن طولانی است. حداکثر ۴۰۰۰ نویسه بفرستید.');
 		await sendGroupEcho(ctx, text);
 	});
-	group.callbackQuery(['g:home', 'm:h', 'home'], home);
+	group.callbackQuery(['g:home', 'm:h', 'home'], renderGroupHome);
 	group.callbackQuery(['g:help', 'm:hp', 'help'], help);
 	group.callbackQuery('g:echo', async (ctx) => {
 		await toast(ctx, 'به پیام درخواست در گروه پاسخ دهید.');

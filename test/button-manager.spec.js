@@ -9,6 +9,7 @@ import { buttonManagerFeature } from '../src/telegram/features/buttonManager.js'
 import { menuFeature } from '../src/telegram/features/menu.js';
 import { adminPanelFeature } from '../src/telegram/features/adminPanel.js';
 import { channelScheduleKeyboard } from '../src/telegram/ui/schedulerScreens.js';
+import { BUTTON_SECTIONS } from '../src/telegram/ui/buttonSections.js';
 import { renderScreen } from '../src/telegram/ui/render.js';
 import { createScheduleTables } from './helpers/scheduleSchema.js';
 
@@ -102,7 +103,8 @@ describe('section button manager', () => {
 		expect(ui.find('bm')).toBeDefined();
 		await ui.press('bm');
 		await ui.press('bm:p');
-		expect(ui.find('bm:s:p:settings')).toBeDefined();
+		expect(ui.find('bm:v:p:settings')).toBeDefined();
+		expect(ui.find('bm:s:p:settings')).toBeUndefined();
 		await ui.send('/buttons', admin);
 		expect(ui.latest().payload.text).toContain('دسترسی کافی ندارید');
 		await ui.tap('bm:x:p:home:0:help', normal);
@@ -325,4 +327,69 @@ it('binds a typed label to the chosen layout, not to the chat where it was enter
 	await ui.send('بازگو', developer, prompt.result);
 	expect((await getButtonLayout(db, 'g', 'home')).layout.builtIn.echo.label).toBe('بازگو');
 	expect((await getButtonLayout(db, 'p', 'home')).layout.builtIn).toMatchObject({ chess: { style: 'primary' } });
+});
+
+it.each(['p', 'g'])('walks every %s layout section using menu navigation rather than exposing all edit lists at once', async (scope) => {
+	const ui = setup();
+	await ui.send('/buttons');
+	await ui.press(`bm:${scope}`);
+	const seen = new Set();
+	async function visit(section) {
+		if (seen.has(section)) return;
+		seen.add(section);
+		if (section !== 'home') await ui.tap(`bm:v:${scope}:${section}`);
+		expect(ui.latest().payload.text).toContain(BUTTON_SECTIONS[section].label);
+		expect(ui.find('bm:e').text).toBe('خروج');
+		expect(ui.find(`bm:s:${scope}:${section}`).text).toBe('تغییر دکمه');
+		const actions = ui.buttons().map((button) => button.callback_data);
+		expect(actions.every((data) => data === 'bm' || data.startsWith('bm:'))).toBe(true);
+		expect(actions.filter((data) => data.startsWith('bm:s:'))).toEqual([`bm:s:${scope}:${section}`]);
+		for (const data of actions) if (data.startsWith(`bm:v:${scope}:`)) await visit(data.split(':').at(-1));
+	}
+	await visit('home');
+	expect([...seen].sort()).toEqual(Object.keys(BUTTON_SECTIONS).sort());
+});
+
+it('uses the selected layout when previewing, keeps hidden navigation reachable, and edits only the current section', async () => {
+	const ui = setup();
+	await editButtonLayout(db, 'g', 'home', 0, { type: 'visibility', id: 'schedule', hidden: true });
+	await editButtonLayout(db, 'g', 'home', 1, { type: 'rename', id: 'settings', label: 'تنظیمات گروه' });
+	await editButtonLayout(db, 'g', 'home', 2, { type: 'style', id: 'settings', style: 'primary' });
+	await ui.send('/buttons');
+	await ui.press('bm:g');
+	expect(ui.find('bm:v:g:settings')).toMatchObject({ text: 'تنظیمات گروه', style: 'primary' });
+	expect(ui.find('bm:v:g:schedule').text).toContain('مسیر پنهان');
+	await ui.press('bm:v:g:schedule');
+	expect(ui.find('bm:v:g:schedchan').text).toContain('کانال نمونه');
+	await ui.press('bm:v:g:schedchan');
+	const menu = ui.latest();
+	await ui.press('bm:i'); // action buttons never invoke real workflows, including when opened from a DM
+	expect(ui.latest()).toEqual(menu);
+	expect(ui.calls.at(-1).payload.text).toContain('پیش‌نمایش اجرا نمی‌شود');
+	await ui.press('bm:v:g:queue');
+	await ui.press('bm:v:g:schedchan');
+	await ui.press('bm:s:g:schedchan');
+	expect(ui.find('bm:b:g:schedchan:source')).toBeDefined();
+	expect(ui.find('bm:b:g:home:settings')).toBeUndefined();
+	await ui.press('bm:v:g:schedchan');
+	await ui.press('bm:e');
+	expect(ui.find('m:se').text).toBe('⚙️ تنظیمات');
+	expect(ui.find('bm:e')).toBeUndefined();
+	expect((await getButtonLayout(db, 'g', 'schedchan')).layout.revision).toBe(0);
+});
+
+it('exits from a button detail to the normal menu and invalidates an unanswered label prompt for that editor', async () => {
+	const ui = setup();
+	await ui.send('/buttons');
+	await ui.press('bm:p');
+	await ui.press('bm:v:p:settings');
+	await ui.press('bm:s:p:settings');
+	await ui.press('bm:b:p:settings:language');
+	await ui.press('bm:n:p:settings:0:language');
+	const prompt = ui.latest().result;
+	await ui.tap('bm:e');
+	expect(ui.find('m:se')).toBeDefined();
+	await ui.send('لازم نیست', developer, prompt);
+	expect((await getButtonLayout(db, 'p', 'settings')).layout.revision).toBe(0);
+	expect(ui.latest().payload.text).toContain('منقضی');
 });
