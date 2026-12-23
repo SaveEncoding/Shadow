@@ -75,7 +75,8 @@ CREATE INDEX IF NOT EXISTS idx_channel_admins_user_id ON channel_admins(user_id)
 -- بنابراین جدول فقط «منبع حقیقت تاریخچه» را نگه می‌دارد و fen صرفاً کش نمایش است.
 CREATE TABLE IF NOT EXISTS chess_games (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  chat_id INTEGER NOT NULL,                 -- بازی به چت گره می‌خورد (در گروه، دو نفر روی یک صفحه بازی می‌کنند)
+  chat_id INTEGER NOT NULL,                 -- چت تلگرام
+  topic_id INTEGER,                        -- در گروه: شمارهٔ موضوع یا ۰؛ در خصوصی: NULL
   user_id INTEGER NOT NULL,                 -- سازنده‌ی بازی (برای آمار)
   mode TEXT NOT NULL DEFAULT 'engine',      -- engine | local
   level INTEGER NOT NULL DEFAULT 2,         -- 1..4 (فقط در حالت engine)
@@ -236,3 +237,16 @@ CREATE TABLE IF NOT EXISTS ui_transient_replies (
   PRIMARY KEY (bot_id, chat_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_ui_transient_replies_due ON ui_transient_replies (bot_id, next_attempt_at);
+
+-- Ownership of newly sent group menus and one-shot public text prompts.
+CREATE TABLE IF NOT EXISTS ui_group_interactions (
+    bot_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    thread_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('buttons', 'echo')),
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (bot_id, chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ui_group_interactions_expiry ON ui_group_interactions (expires_at);
