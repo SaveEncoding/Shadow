@@ -1,3 +1,4 @@
+import { isPrivateDialogId } from './utils/privateDialog.js';
 /**
  * منبع‌هایی که بات در آن‌ها عضو/ادمین نیست.
  *
@@ -94,6 +95,7 @@ export async function pollOneSource(deps: PollDeps, row: PollSourceRow & { rule:
 		if (post.incompleteAlbum || post.media.length > MAX_FEED_MEDIA) {
 			outcome.skipped++;
 			const recipient = row.rule.notifyChatId ?? row.rule.addedBy;
+			if (!isPrivateDialogId(recipient)) continue;
 			try {
 				await api.sendMessage(
 					recipient,

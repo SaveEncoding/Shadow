@@ -9,6 +9,7 @@ import { echo } from './features/echoFun.js';
 import { setErrorLogCommand } from './commands/setErrorLog.js';
 import { adminPanelFeature } from './features/adminPanel.js';
 import { channelSuffixFeature } from './features/channelSuffix.js';
+import { groupChatFeature } from './features/groupChat.js';
 import { buttonManagerFeature } from './features/buttonManager.js';
 import { menuFeature } from './features/menu.js';
 import { chessFeature } from './features/chess.js';
@@ -34,6 +35,7 @@ let handlerPromise: Promise<TelegramHandler> | null = null;
 // Required signature for each entry: (bot, env) => void | Promise<void>
 // Order matters for "message" handlers that don't call next(): echo must stay last.
 const FEATURES: Array<(bot: Bot, env: Env) => void | Promise<void>> = [
+	(bot) => groupChatFeature(bot),
 	(bot, env) => buttonManagerFeature(bot, env),
 	(bot, env) => startCommand(bot, env),
 	(bot, env) => menuFeature(bot, env),

@@ -8,6 +8,7 @@
 
 import type { PostItem } from '../core/schedule/types.js';
 import { updateItemMedia } from './db/postQueue.js';
+import { isPrivateDialogId } from './utils/privateDialog.js';
 import type { SchedulerApi } from './publishQueue.js';
 
 /** همان چیزی که از یک آیتم صف برای اسپول لازم داریم */
@@ -31,7 +32,7 @@ export function describeError(err: unknown): string {
  * لحظه‌ی انتشار بیرون می‌زد — بدون اینکه کسی بداند کدام مرحله شکست خورده.
  */
 export async function spoolMediaDetailed(api: SchedulerApi, chatId: number | null, url: string): Promise<SpoolOutcome> {
-	if (!chatId) return { ok: false, error: 'چتی برای گرفتن file_id تنظیم نشده است.' };
+	if (!isPrivateDialogId(chatId)) return { ok: false, error: 'چت خصوصی برای گرفتن file_id تنظیم نشده است.' };
 
 	try {
 		const message = await api.sendVideo(chatId, url, { disable_notification: true });

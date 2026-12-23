@@ -1,3 +1,4 @@
+import { isPrivateDialogId } from './utils/privateDialog.js';
 /**
  * موتور انتشار: هر دقیقه اجرا می‌شود (Cron Trigger) و پست‌های سررسیده را
  * در کانال مقصد منتشر می‌کند.
@@ -99,22 +100,22 @@ export async function upsertPreview(
 	keyboard: unknown,
 	now: number,
 ): Promise<void> {
-	const chatId = post.previewChatId;
+	const target = post.previewChatId ?? post.createdBy;
+	// Older rules could carry a group recipient. Do not expose a queue preview there
+	// or silently move the notice to a different person. Publication is independent.
+	if (!isPrivateDialogId(target)) return;
 	const messageId = post.previewMessageId;
 	const other = { parse_mode: 'HTML', reply_markup: keyboard, link_preview_options: { is_disabled: true } };
 
-	if (chatId && messageId) {
+	if (post.previewChatId === target && messageId) {
 		try {
-			await api.editMessageText(chatId, messageId, text, other);
+			await api.editMessageText(target, messageId, text, other);
 			return;
 		} catch (err) {
 			// پیام حذف شده یا خیلی قدیمی است → پیام تازه می‌فرستیم
 			console.warn('[publishQueue] preview edit failed, sending a new one:', err);
 		}
 	}
-
-	const target = post.previewChatId ?? post.createdBy;
-	if (!target) return;
 
 	try {
 		const sent = await api.sendMessage(target, text, other);
