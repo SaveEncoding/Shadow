@@ -1,5 +1,6 @@
 import type { WebImageMode } from '../db/settings.js';
-import { sectionKeyboard } from './buttonSections.js';
+import type { GroupVisibility } from '../db/groupVisibility.js';
+import { GROUP_HOME_BUTTONS, sectionKeyboard } from './buttonSections.js';
 import { InlineKeyboard } from 'grammy';
 import { escapeHtml } from '../../core/text/escape.js';
 import { CRON_NOTIFY_KEYS, isCronNotifyEnabled, type CronNotifyKey, type CronNotifyState } from '../../core/settings/cronNotify.js';
@@ -61,6 +62,33 @@ export function homeKeyboard(userRole: number = Role.NORMAL): InlineKeyboard {
 
 	if (userRole >= Role.EXEC_ADMIN) {
 		kb.row().text('🛡 پنل مدیریت', 'm:ad');
+	}
+	return kb;
+}
+
+export function groupHomeKeyboard(visibility: GroupVisibility, manager: boolean): InlineKeyboard {
+	const kb = sectionKeyboard('home');
+	const add = (...ids: (keyof typeof GROUP_HOME_BUTTONS)[]) => {
+		for (const id of ids) {
+			const { label, callback } = GROUP_HOME_BUTTONS[id];
+			kb.text(label, callback);
+		}
+	};
+	if (visibility.chess) add('chess');
+	if (visibility.echo) add('echo');
+	if (visibility.help) {
+		if (visibility.chess || visibility.echo) kb.row();
+		add('help');
+	}
+	if (manager) {
+		if (visibility.chess || visibility.echo || visibility.help) kb.row();
+		add('channels', 'add');
+		kb.row();
+		add('schedule');
+		kb.row();
+		add('stats', 'settings');
+		kb.row();
+		add('admin');
 	}
 	return kb;
 }

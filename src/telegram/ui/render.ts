@@ -35,6 +35,7 @@ export async function renderScreen(
 	ctx: Context,
 	text: string,
 	keyboard: InlineKeyboard | null = null,
+	targetMessageId?: number,
 ): Promise<{ edited: boolean; unchanged?: boolean }> {
 	const opts = screenOptions(keyboard ? await prepareKeyboard(ctx, keyboard) : null);
 
@@ -46,10 +47,12 @@ export async function renderScreen(
 		}
 	}
 
-	if (ctx.callbackQuery?.message) {
+	if (ctx.callbackQuery?.message || (targetMessageId && ctx.chat)) {
 		try {
 			// Explicitly clear the old group menu when no public features are enabled.
-			await ctx.editMessageText(text, !keyboard && isGroup(ctx) ? { ...opts, reply_markup: { inline_keyboard: [] } } : opts);
+			const editOpts = !keyboard && isGroup(ctx) ? { ...opts, reply_markup: { inline_keyboard: [] } } : opts;
+			if (ctx.callbackQuery?.message) await ctx.editMessageText(text, editOpts);
+			else await ctx.api.editMessageText(ctx.chat!.id, targetMessageId!, text, editOpts);
 			return { edited: true };
 		} catch (err) {
 			const desc = errorText(err, '');

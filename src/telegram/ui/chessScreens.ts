@@ -228,12 +228,12 @@ export function chessHomeText({
 
 /** کیبورد خانه‌ی شطرنج */
 export function chessHomeKeyboard({
-	activeGame,
+	hasActiveGame,
 	group = false,
 	groupStats = false,
-}: { activeGame?: { game: GameRecord } | null; group?: boolean; groupStats?: boolean } = {}): InlineKeyboard {
+}: { hasActiveGame?: boolean; group?: boolean; groupStats?: boolean } = {}): InlineKeyboard {
 	const kb = sectionKeyboard('chess');
-	if (activeGame) kb.text('▶️ ادامه‌ی بازی', 'cg:resume').row();
+	if (hasActiveGame) kb.text('▶️ ادامه‌ی بازی', 'cg:resume').row();
 	kb.text(`${LEVEL_ICONS[1]} ${ENGINE_LEVELS[1]!.label}`, 'cg:l:1')
 		.text(`${LEVEL_ICONS[2]} ${ENGINE_LEVELS[2]!.label}`, 'cg:l:2')
 		.row()
