@@ -213,3 +213,14 @@ CREATE TABLE IF NOT EXISTS ui_pending_inputs (
   prompt_message_id INTEGER,
   expires_at INTEGER NOT NULL
 );
+
+-- Telegram messages with callback keyboards. Times are UTC Unix milliseconds.
+CREATE TABLE IF NOT EXISTS ui_idle_keyboards (
+  chat_id INTEGER NOT NULL,
+  message_id INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  next_attempt_at INTEGER NOT NULL,
+  claim_until INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ui_idle_keyboards_due ON ui_idle_keyboards (next_attempt_at);
