@@ -4,6 +4,7 @@ import { escapeHtml } from '../../core/text/escape.js';
 import { Role } from '../constants/roles.js';
 import { canAddCustomButton, editButtonLayout, getButtonLayout, validButtonLabel, type ButtonEdit } from '../db/buttonLayouts.js';
 import { getSetting, setSetting } from '../db/settings.js';
+import { replyTransient } from '../services/transientReplies.js';
 import { requireRole } from '../middleware/requireRole.js';
 import { UserService } from '../services/userService.js';
 import {
@@ -193,9 +194,14 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 			edit.type === 'add' ? canAddCustomButton(layout) : entries(section, layout).some((button) => button.id === edit.id && !button.hidden);
 		if (!valid || layout.revision !== revision) return sectionView(ctx, section, false, 'فهرست را به‌روز کنید و دوباره تلاش کنید.');
 		await ctx.answerCallbackQuery();
-		const prompt = await ctx.reply(`${PROMPT_HEAD}\nنام دکمه را در پاسخ به همین پیام بفرستید (حداکثر ۴۰ نویسه، تا ۵ دقیقه).`, {
-			reply_markup: { force_reply: true },
-		});
+		const prompt = await replyTransient(
+			ctx,
+			db,
+			`${PROMPT_HEAD}\nنام دکمه را در پاسخ به همین پیام بفرستید (حداکثر ۴۰ نویسه، تا ۵ دقیقه).`,
+			{
+				reply_markup: { force_reply: true },
+			},
+		);
 		await setSetting(
 			db,
 			promptKey(ctx.from!.id),
@@ -255,12 +261,12 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		return developer(ctx, async () => {
 			const p = readPrompt(await getSetting(db, promptKey(ctx.from.id)), reply.message_id);
 			if (!p) {
-				await ctx.reply('این درخواست منقضی شده است؛ دوباره از /buttons شروع کنید.');
+				await replyTransient(ctx, db, 'این درخواست منقضی شده است؛ دوباره از /buttons شروع کنید.');
 				return;
 			}
 			const label = ctx.message.text.trim();
 			if (!validButtonLabel(label)) {
-				await ctx.reply('نام باید یک خط و حداکثر ۴۰ نویسه باشد. دوباره به پیام درخواست نام پاسخ دهید.');
+				await replyTransient(ctx, db, 'نام باید یک خط و حداکثر ۴۰ نویسه باشد. دوباره به پیام درخواست نام پاسخ دهید.');
 				return;
 			}
 			await save(ctx, p.section, p.revision, { ...p.edit, label });

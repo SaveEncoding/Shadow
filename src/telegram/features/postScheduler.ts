@@ -84,6 +84,7 @@ import {
 import { notifyQueued, publishOne, type SchedulerApi } from '../publishQueue.js';
 import { executionCtxStorage } from '../bot.js';
 import { nativePublicUsername, type NativePublicEnv } from '../services/nativePublicMedia.js';
+import { replyTransient } from '../services/transientReplies.js';
 import { feedPostLink } from '../pollSources.js';
 import { sectionKeyboard } from '../ui/buttonSections.js';
 import { renderScreen, toast, toastAlert } from '../ui/render.js';
@@ -313,12 +314,12 @@ export function postSchedulerFeature(
 		chatId: number,
 		rawHandle: string,
 		delayMinutes: number,
-	): Promise<{ ok: true; handle: string } | { ok: false; message: string }> => {
+	): Promise<{ ok: true; handle: string } | { ok: false; message: string; invalidInput?: true }> => {
 		if (!isXSourcesEnabled(env)) return { ok: false, message: X_SUSPENDED_MESSAGE };
 
 		const handle = normalizeXHandle(rawHandle);
 		if (!isValidXHandle(handle)) {
-			return { ok: false, message: '❌ آدرس حساب X درست نیست. نمونه‌ی درست: <code>@openai</code>' };
+			return { ok: false, invalidInput: true, message: '❌ آدرس حساب X درست نیست. نمونه‌ی درست: <code>@openai</code>' };
 		}
 
 		// بدون کلید/پل، هیچ خواندنی ممکن نیست؛ همان اول صادقانه می‌گوییم
@@ -389,9 +390,9 @@ export function postSchedulerFeature(
 		chatId: number,
 		rawUsername: string,
 		delayMinutes: number,
-	): Promise<{ ok: true } | { ok: false; message: string }> => {
+	): Promise<{ ok: true } | { ok: false; message: string; invalidInput?: true }> => {
 		if (!isValidChannelUsername(rawUsername)) {
-			return { ok: false, message: '❌ آدرس کانال درست نیست. نمونه‌ی درست: <code>@my_channel</code>' };
+			return { ok: false, invalidInput: true, message: '❌ آدرس کانال درست نیست. نمونه‌ی درست: <code>@my_channel</code>' };
 		}
 		const username = normalizeUsername(rawUsername);
 
@@ -499,7 +500,8 @@ export function postSchedulerFeature(
 				delayMinutes: minutes,
 				expiresAt: now + SESSION_TTL_SECONDS,
 			});
-			return notify(`تأخیر ${formatDelay(minutes)} ثبت شد؛ حالا یک پست از کانال مبدأ فوروارد کن.`);
+			const instruction = `تأخیر ${formatDelay(minutes)} ثبت شد؛ حالا یک پست از کانال مبدأ فوروارد کن.`;
+			return ctx.callbackQuery ? toast(ctx, instruction) : replyTransient(ctx, db, instruction);
 		}
 		if (target.kind === 'r') {
 			await setRuleDelay(db, target.id, minutes, now);
@@ -538,7 +540,7 @@ export function postSchedulerFeature(
 				: target.kind === 'r'
 					? `برای پست‌های بعدیِ «${target.name}»`
 					: `برای منبع جدید کانال «${(await getChannelByTelegramId(db, target.id))?.title ?? target.name}»`;
-		const prompt = await ctx.reply(customDelayPromptText(label), { reply_markup: { force_reply: true } });
+		const prompt = await replyTransient(ctx, db, customDelayPromptText(label), { reply_markup: { force_reply: true } });
 		await setSetting(
 			db,
 			delayPromptKey(ctx.from.id),
@@ -749,13 +751,15 @@ export function postSchedulerFeature(
 		const prompt = readDelayPrompt(raw);
 		const now = nowSeconds();
 		const staleMessage = 'این درخواست دیگر فعال نیست؛ دوباره «تأخیر سفارشی» را بزن.';
-		if (!raw || !prompt || prompt.messageId !== reply.message_id) return ctx.reply(staleMessage);
+		if (!raw || !prompt || prompt.messageId !== reply.message_id) return replyTransient(ctx, db, staleMessage);
 		if (prompt.expiresAt <= now) {
 			await consumeSetting(db, key, raw);
-			return ctx.reply(staleMessage);
+			return replyTransient(ctx, db, staleMessage);
 		}
 		if (cancel) {
-			return ctx.reply((await consumeSetting(db, key, raw)) ? 'تأخیر سفارشی لغو شد؛ چیزی تغییر نکرد.' : staleMessage);
+			return (await consumeSetting(db, key, raw))
+				? ctx.reply('تأخیر سفارشی لغو شد؛ چیزی تغییر نکرد.')
+				: replyTransient(ctx, db, staleMessage);
 		}
 		const target = await delayTarget(ctx, prompt.scope, true);
 		if (typeof target === 'string') {
@@ -763,8 +767,8 @@ export function postSchedulerFeature(
 			return ctx.reply(target);
 		}
 		const minutes = parseDelayInput(text, now);
-		if (minutes === null) return ctx.reply(`این مدت پذیرفته نشد. حداقل ۱ دقیقه وارد کن. ${CUSTOM_DELAY_INSTRUCTIONS}`);
-		if (!(await consumeSetting(db, key, raw))) return ctx.reply(staleMessage);
+		if (minutes === null) return replyTransient(ctx, db, `این مدت پذیرفته نشد. حداقل ۱ دقیقه وارد کن. ${CUSTOM_DELAY_INSTRUCTIONS}`);
+		if (!(await consumeSetting(db, key, raw))) return replyTransient(ctx, db, staleMessage);
 		return applyDelay(ctx, target, minutes, now);
 	});
 
@@ -870,7 +874,9 @@ export function postSchedulerFeature(
 					await clearCaptureSession(db, userId);
 					return ctx.reply(result.message, { parse_mode: 'HTML' });
 				}
-				return ctx.reply(result.message, { parse_mode: 'HTML' });
+				return result.invalidInput
+					? replyTransient(ctx, db, result.message, { parse_mode: 'HTML' })
+					: ctx.reply(result.message, { parse_mode: 'HTML' });
 			}
 
 			await clearCaptureSession(db, userId);
@@ -886,7 +892,7 @@ export function postSchedulerFeature(
 			const result = await registerPublicSource(userId, session.targetChannelId, ctx.chat.id, text, session.delayMinutes);
 			if (result.ok === false) {
 				// جلسه باز می‌ماند تا کاربر آدرس درست را بفرستد (یا /cancel بزند)
-				return ctx.reply(result.message);
+				return result.invalidInput ? replyTransient(ctx, db, result.message) : ctx.reply(result.message);
 			}
 
 			await clearCaptureSession(db, userId);
@@ -898,7 +904,7 @@ export function postSchedulerFeature(
 		if (session.mode === 'source') {
 			const source = getForwardedChannel(ctx.message);
 			if (!source) {
-				return ctx.reply('❌ این پیام از یک کانال فوروارد نشده است.\nیک پست از کانال مبدأ را فوروارد کن، یا /cancel را بزن.');
+				return replyTransient(ctx, db, '❌ این پیام از یک کانال فوروارد نشده است.\nیک پست از کانال مبدأ را فوروارد کن، یا /cancel را بزن.');
 			}
 
 			// شرط سخت: بات باید ادمین کانال مبدأ باشد تا پست‌ها را ببیند
@@ -955,7 +961,7 @@ export function postSchedulerFeature(
 		if (groupId) {
 			const result = await captureManualAlbum(db, message, groupId, userId, session, now);
 			if (result.action === 'collecting' && result.isNew) {
-				await ctx.reply('⏳ آلبوم در حال جمع‌آوری است. پیش‌نمایش بعد از جمع‌آوری می‌رسد.');
+				await replyTransient(ctx, db, '⏳ آلبوم در حال جمع‌آوری است. پیش‌نمایش بعد از جمع‌آوری می‌رسد.');
 			}
 			return;
 		}
