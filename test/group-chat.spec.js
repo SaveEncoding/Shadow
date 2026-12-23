@@ -13,6 +13,8 @@ const otherGroup = { id: -100700, type: 'supergroup', title: 'Other test group',
 const basicGroup = { id: -7100, type: 'group', title: 'Basic group' };
 const channel = { id: -100800, type: 'channel', title: 'Internal draft channel' };
 const dm = { id: alice.id, type: 'private', first_name: alice.first_name };
+const founderDm = { id: founder.id, type: 'private', first_name: founder.first_name };
+const bobDm = { id: bob.id, type: 'private', first_name: bob.first_name };
 const topic = 7;
 const topicFields = (thread) => (thread ? { is_topic_message: true, message_thread_id: thread } : {});
 const token = '123:test';
@@ -28,7 +30,7 @@ async function setup({ oldSchema = false } = {}) {
 			.filter(Boolean)
 			.map((part) => db.prepare(part)),
 	);
-	const chats = new Map([dm, group, otherGroup, basicGroup, channel].map((chat) => [chat.id, chat]));
+	const chats = new Map([dm, founderDm, bobDm, group, otherGroup, basicGroup, channel].map((chat) => [chat.id, chat]));
 	const calls = [];
 	const messages = new Map();
 	const members = new Map();
@@ -242,9 +244,10 @@ it('limits public text prompts to their addressed user and topic, consumes them 
 	expect(t.calls.some((c) => c.method === 'deleteMessage')).toBe(false);
 });
 
-it('keeps channel, personal and privileged actions out of groups without interrupting the private menu', async () => {
+it('keeps privileged group actions from ordinary members and Telegram-only admins without interrupting the private menu', async () => {
 	const t = await setup();
-	await t.message('/start', { user: founder });
+	t.members.set(alice.id, 'administrator');
+	await t.message('/start', { user: alice });
 	const ownGroupMenu = t.sends().at(-1);
 	for (const cmd of [
 		'/schedule',
@@ -259,14 +262,14 @@ it('keeps channel, personal and privileged actions out of groups without interru
 		'/geterrorlog',
 	]) {
 		t.clear();
-		await t.message(`${cmd} example-private-content`, { user: founder });
+		await t.message(`${cmd} example-private-content`, { user: alice });
 		expect(t.calls.map((c) => c.method)).toEqual(['sendMessage']);
 		expect(t.calls[0].payload.text).toContain('https://t.me/shadow_test_bot');
 		expect(t.calls[0].payload.text).not.toContain('example-private-content');
 	}
 	for (const data of ['ps:h', 'ps:q:-100800', 'ps:pub:3', 'admin:roles', 'm:l', 'asfx:-100800:42:t', 'cg:stats', 'bm:root']) {
 		t.clear();
-		await t.tap(data, ownGroupMenu, founder);
+		await t.tap(data, ownGroupMenu, alice);
 		expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
 	}
 	await t.message('/start', { chat: dm });
@@ -322,6 +325,344 @@ it('isolates chess by group, topic and player, upgrades an old schema, and does 
 	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
 	await t.tap('cg:resume', pgn, alice);
 	expect(t.calls.at(-1).method).toBe('editMessageText');
+});
+
+it('lets Shadow founders and developers set independent group switches and owns the group settings panel', async () => {
+	const t = await setup();
+	const state = async () => (await import('../src/telegram/db/groupVisibility.js')).getGroupVisibility(db);
+	const latest = (chat, original) => t.stored(chat.id, original.message_id);
+	await t.message('/start', { chat: founderDm, user: founder });
+	const founderMenu = t.sends().at(-1);
+	await t.tap('m:ad', founderMenu, founder);
+	expect(buttons(latest(founderDm, founderMenu))).toContain('admin:groups');
+	await t.tap('admin:groups', latest(founderDm, founderMenu), founder);
+	expect(buttons(latest(founderDm, founderMenu))).toEqual([
+		'admin:groups:set:chess:0',
+		'admin:groups:set:echo:0',
+		'admin:groups:set:help:0',
+		'm:ad',
+		'm:h',
+	]);
+	expect(await state()).toEqual({ chess: true, echo: true, help: true });
+	const original = latest(founderDm, founderMenu);
+	await t.tap('admin:groups:set:echo:0', original, founder);
+	await t.tap('admin:groups:set:echo:0', original, founder);
+	expect(await state()).toEqual({ chess: true, echo: false, help: true });
+	expect(buttons(latest(founderDm, founderMenu))).toContain('admin:groups:set:echo:1');
+	await t.tap('admin:groups:set:schedule:1', original, founder);
+	expect(await db.prepare("SELECT COUNT(*) AS n FROM bot_settings WHERE key LIKE 'group_visible_%'").first('n')).toBe(1);
+
+	await t.message('/start', { chat: bobDm, user: bob });
+	const bobMenu = t.sends().at(-1);
+	await t.tap('admin:groups:set:echo:1', bobMenu, bob);
+	expect(await state()).toEqual({ chess: true, echo: false, help: true });
+	await db.prepare('UPDATE users SET role = 2 WHERE id = ?').bind(bob.id).run();
+	await t.tap('m:ad', bobMenu, bob);
+	expect(buttons(latest(bobDm, bobMenu))).not.toContain('admin:groups');
+	await t.tap('admin:groups:set:echo:1', bobMenu, bob);
+	expect(await state()).toEqual({ chess: true, echo: false, help: true });
+	await db.prepare('UPDATE users SET role = 3 WHERE id = ?').bind(bob.id).run();
+	await t.tap('admin:groups', bobMenu, bob);
+	await t.tap('admin:groups:set:chess:0', latest(bobDm, bobMenu), bob);
+	expect(await state()).toEqual({ chess: false, echo: false, help: true });
+
+	await t.message('/start', { user: founder });
+	const groupMenu = t.sends().at(-1);
+	t.clear();
+	await t.tap('admin:groups:set:echo:1', groupMenu, founder);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
+	expect(await state()).toEqual({ chess: false, echo: false, help: true });
+	await t.tap('m:ad', groupMenu, founder);
+	await t.tap('admin:groups', latest(group, groupMenu), founder);
+	const panel = latest(group, groupMenu);
+	expect(buttons(panel)).toContain('admin:groups:set:echo:1');
+	t.clear();
+	await t.tap('admin:groups:set:echo:1', panel, bob);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
+	expect(await state()).toEqual({ chess: false, echo: false, help: true });
+	await t.tap('admin:groups:set:echo:1', panel, founder);
+	expect(await state()).toEqual({ chess: false, echo: true, help: true });
+	await t.tap('m:ad', latest(group, groupMenu), founder);
+	await t.tap('admin:webimage', latest(group, groupMenu), founder);
+	await t.tap('admin:webimage:set:inline', latest(group, groupMenu), founder);
+	expect(await db.prepare("SELECT value FROM bot_settings WHERE key = 'web_image_publish_mode'").first('value')).toBe('inline');
+});
+
+it('hides disabled echo and chess in both group types and stops stale buttons, aliases, and pending echo replies', async () => {
+	const t = await setup();
+	const { setGroupVisibility } = await import('../src/telegram/db/groupVisibility.js');
+	await t.message('/start');
+	const oldMenu = t.sends().at(-1);
+	await t.message('/echo');
+	const prompt = t.sends().at(-1);
+	await t.message('/chess');
+	const chessMenu = t.sends().at(-1);
+	await t.tap('cg:l:0', chessMenu);
+	const board = t.stored(group.id, chessMenu.message_id);
+	const expiry = () =>
+		db
+			.prepare('SELECT expires_at FROM ui_idle_keyboards WHERE chat_id = ? AND message_id = ?')
+			.bind(group.id, board.message_id)
+			.first('expires_at');
+	const originalExpiry = await expiry();
+	await setGroupVisibility(db, 'chess', false);
+	await setGroupVisibility(db, 'echo', false);
+	t.time.mockReturnValue(now + 60_000);
+	t.clear();
+	await t.tap('cg:h', oldMenu);
+	await t.tap('cg:m:12-28', board);
+	await t.tap('g:echo', oldMenu);
+	expect(t.calls.map((c) => c.method)).toEqual(Array(3).fill('answerCallbackQuery'));
+	expect(await expiry()).toBe(originalExpiry);
+	expect(await db.prepare('SELECT moves FROM chess_games').first('moves')).toBe('[]');
+	t.clear();
+	for (const command of ['/chess', '/sh', '/echo', '/echo@shadow_test_bot public text']) await t.message(command);
+	await t.message('do not repeat this', { reply_to_message: prompt });
+	expect(t.calls).toEqual([]);
+	for (const chat of [group, basicGroup, otherGroup]) {
+		await t.message('/start', { chat });
+		expect(buttons(t.sends().at(-1))).toEqual(['g:help']);
+		await t.message('/help', { chat });
+		expect(t.sends().at(-1).text).not.toMatch(/\/(echo|chess)/);
+	}
+	await t.message('/chess', { chat: dm });
+	expect(buttons(t.sends().at(-1))).toContain('cg:stats');
+	await t.message('ش original private echo', { chat: dm });
+	expect(t.sends().at(-1).text).toBe('original private echo');
+
+	await setGroupVisibility(db, 'chess', true);
+	await setGroupVisibility(db, 'echo', true);
+	await t.message('/start');
+	expect(buttons(t.sends().at(-1))).toEqual(['cg:h', 'g:echo', 'g:help']);
+	await t.message('/echo public again');
+	expect(t.sends().at(-1).text).toBe('public again');
+	await t.tap('cg:m:12-28', board);
+	expect(await db.prepare('SELECT moves FROM chess_games').first('moves')).toBe('["e4"]');
+});
+
+it('keeps a private-chat link when all group features are off and does not broadcast old messages or confidential input', async () => {
+	const t = await setup();
+	const { setGroupVisibility } = await import('../src/telegram/db/groupVisibility.js');
+	await t.message('/help');
+	const oldHelp = t.sends().at(-1);
+	await setGroupVisibility(db, 'echo', false);
+	await setGroupVisibility(db, 'chess', false);
+	await setGroupVisibility(db, 'help', false);
+	t.clear();
+	await t.message('/help');
+	await t.tap('g:help', oldHelp);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
+	expect(t.stored(group.id, oldHelp.message_id).text).toBe(oldHelp.text);
+	await t.tap('g:home', oldHelp);
+	const empty = t.stored(group.id, oldHelp.message_id);
+	expect(buttons(empty)).toEqual([]);
+	expect(empty.text).toContain('https://t.me/shadow_test_bot');
+	await t.message('/start');
+	expect(t.sends().at(-1).reply_markup).toBeUndefined();
+	expect(t.sends().at(-1).text).toContain('https://t.me/shadow_test_bot');
+	await t.message('/post not-for-the-group');
+	expect(t.sends().at(-1).text).toContain('https://t.me/shadow_test_bot');
+	expect(t.sends().at(-1).text).not.toContain('not-for-the-group');
+	expect(t.calls.some((c) => c.method === 'deleteMessage')).toBe(false);
+});
+
+it('does not treat a failed visibility read as default-on or change private chess', async () => {
+	const t = await setup();
+	await t.message('/start');
+	const menu = t.sends().at(-1);
+	await t.message('/echo');
+	const prompt = t.sends().at(-1);
+	await db.exec('DROP TABLE bot_settings');
+	t.clear();
+	await t.message('/echo do not echo on error');
+	await t.message('/chess');
+	await t.message('do not repeat a pending reply on error', { reply_to_message: prompt });
+	await t.tap('g:echo', menu);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
+	await t.message('/chess', { chat: dm });
+	expect(buttons(t.sends().at(-1))).toContain('cg:stats');
+});
+
+it('registers and configures a channel using owner-bound group prompts without crossing into a private pending input', async () => {
+	const t = await setup();
+	const { setPendingInput, getPendingInput } = await import('../src/telegram/db/pendingInput.js');
+	const fromChannel = { type: 'channel', date: now / 1000, chat: channel, message_id: 30 };
+	const act = { user: founder };
+	await t.message('/start', act);
+	const menu = t.sends().at(-1);
+	const tap = (data) => t.tap(data, t.stored(group.id, menu.message_id), founder);
+	const state = () => db.prepare('SELECT registered_by, official_suffix FROM channels WHERE channel_id = ?').bind(channel.id).first();
+	expect(buttons(menu)).toContain('m:a');
+	await tap('m:a');
+	const registration = t.sends().at(-1);
+	expect(registration.reply_markup).toEqual({ force_reply: true, selective: true });
+	expect(registration.message_thread_id).toBe(topic);
+	t.members.set(founder.id, 'creator');
+	t.members.set(bob.id, 'creator');
+	await t.message('unqualified forward', { ...act, forward_origin: fromChannel });
+	await t.message('wrong user', { user: bob, reply_to_message: registration, forward_origin: fromChannel });
+	await t.message('wrong topic', { ...act, thread: topic + 1, reply_to_message: registration, forward_origin: fromChannel });
+	expect(await state()).toBeNull();
+	await t.message('right user, group and topic', { ...act, reply_to_message: registration, forward_origin: fromChannel });
+	expect(await state()).toEqual({ registered_by: founder.id, official_suffix: null });
+	await setPendingInput(db, founder.id, { channelId: channel.id, type: 'skip', promptChatId: founderDm.id, expiresAt: now / 1000 + 180 });
+	await tap('m:h');
+	await tap('m:l');
+	await tap(`m:c:${channel.id}`);
+	await tap(`m:cs:${channel.id}`);
+	await tap(`m:cs:set:${channel.id}`);
+	const suffix = t.sends().at(-1);
+	t.clear();
+	await t.message('stray suffix', act);
+	await t.message('wrong user suffix', { user: alice, reply_to_message: suffix });
+	await t.message('wrong topic suffix', { ...act, thread: topic + 1, reply_to_message: suffix });
+	expect(t.calls).toEqual([]);
+	await t.message('new footer', { ...act, reply_to_message: suffix });
+	expect(await state()).toEqual({ registered_by: founder.id, official_suffix: 'new footer' });
+	await t.message('not reusable', { ...act, reply_to_message: suffix });
+	expect((await state()).official_suffix).toBe('new footer');
+	expect((await getPendingInput(db, founder.id, now / 1000)).type).toBe('skip');
+	await tap('m:h');
+	await tap('m:a');
+	const typedPrompt = t.sends().at(-1);
+	const typedChannel = { ...channel, id: -1008912500821, title: 'Channel by ID' };
+	t.chats.set(typedChannel.id, typedChannel);
+	await t.message(String(typedChannel.id), { ...act, reply_to_message: typedPrompt });
+	expect(await db.prepare('SELECT title FROM channels WHERE channel_id = ?').bind(typedChannel.id).first('title')).toBe(typedChannel.title);
+});
+
+it('schedules, reschedules, edits, previews and publishes a draft from an owned group menu', async () => {
+	const t = await setup();
+	const { registerChannel } = await import('../src/telegram/db/channels.js');
+	const { getPost, getSourceRule } = await import('../src/telegram/db/postQueue.js');
+	const source = { id: -100850, type: 'channel', title: 'Source', username: 'source_test' };
+	const act = { user: founder };
+	await t.message('/start', act);
+	await registerChannel(db, founder.id, channel, { isOwner: true });
+	await t.message('/schedule', act);
+	const hub = t.sends().at(-1);
+	const tap = (data, menu = hub) => t.tap(data, t.stored(group.id, menu.message_id), founder);
+	expect(hub.text).toContain(channel.title);
+	await tap(`ps:c:${channel.id}`);
+	await tap(`ps:src:${channel.id}`);
+	const sourcePrompt = t.sends().at(-1);
+	t.members.set(shadow.id, 'administrator');
+	await t.message('a source post', {
+		...act,
+		reply_to_message: sourcePrompt,
+		forward_origin: { type: 'channel', date: now / 1000, chat: source, message_id: 50 },
+	});
+	expect((await getSourceRule(db, source.id)).notifyChatId).toBe(founder.id);
+	await tap(`ps:man:${channel.id}`, t.sends().at(-1));
+	const manual = t.sends().at(-1);
+	const count = () => db.prepare('SELECT COUNT(*) as n FROM post_queue').first('n');
+	await t.message('unowned draft', { user: alice, reply_to_message: manual });
+	await t.message('wrong topic draft', { ...act, thread: topic + 1, reply_to_message: manual });
+	expect(await count()).toBe(0);
+	await t.message('draft text in the group', { ...act, reply_to_message: manual });
+	const detail = t.sends().at(-1);
+	const id = await db.prepare('SELECT id FROM post_queue').first('id');
+	expect(detail.chat.id).toBe(group.id);
+	expect(detail.message_thread_id).toBe(topic);
+	expect(detail.text).toContain('draft text in the group');
+	await tap(`ps:dp:p${id}`, detail);
+	await tap(`ps:dc:p${id}`, detail);
+	const delay = t.sends().at(-1);
+	await t.message('wrong value in ordinary chat', act);
+	await t.message('90', { ...act, reply_to_message: delay });
+	const rescheduled = t.sends().at(-1);
+	expect((await getPost(db, id)).publishAt).toBe(now / 1000 + 90 * 60);
+	await tap(`ps:txt:${id}`, rescheduled);
+	const edit = t.sends().at(-1);
+	await t.message('not edited by another member', { user: alice, reply_to_message: edit });
+	expect((await getPost(db, id)).items[0].text).toBe('draft text in the group');
+	await t.message('updated draft text', { ...act, reply_to_message: edit });
+	const updated = t.sends().at(-1);
+	expect((await getPost(db, id)).items[0].text).toBe('updated draft text');
+	expect(updated.text).toContain('updated draft text');
+	await t.tap(`ps:pub:${id}`, updated, bob);
+	expect((await getPost(db, id)).status).toBe('scheduled');
+	t.clear();
+	await tap(`ps:pub:${id}`, updated);
+	expect((await getPost(db, id)).status).toBe('published');
+	const publication = t.calls.find(({ method, payload }) => method === 'sendMessage' && payload.chat_id === channel.id);
+	expect(publication.payload.text).toBe('updated draft text');
+	expect(publication.payload.message_thread_id).toBeUndefined();
+});
+
+it('keeps group album follow-ups with the owner, group and topic after an accepted first reply', async () => {
+	const t = await setup();
+	const { registerChannel } = await import('../src/telegram/db/channels.js');
+	const act = { user: founder };
+	await t.message('/start', act);
+	await registerChannel(db, founder.id, channel, { isOwner: true });
+	await t.message('/schedule', act);
+	const hub = t.sends().at(-1);
+	await t.tap(`ps:c:${channel.id}`, hub, founder);
+	await t.tap(`ps:man:${channel.id}`, t.stored(group.id, hub.message_id), founder);
+	const prompt = t.sends().at(-1);
+	const album = (id) => ({ photo: [{ file_id: id, file_unique_id: id, width: 100, height: 100 }], media_group_id: 'group-scope-123' });
+	await t.message('', { ...act, ...album('first'), reply_to_message: prompt });
+	await t.message('', { ...act, ...album('second') });
+	await t.message('', { ...act, ...album('third'), reply_to_message: prompt });
+	await t.message('', { ...act, ...album('bad-thread'), thread: topic + 1 });
+	await t.message('', { ...act, ...album('bad-group'), chat: otherGroup });
+	await t.message('', { user: bob, ...album('another-user') });
+	const { results } = await db.prepare('SELECT file_id FROM post_queue_items ORDER BY source_message_id').all();
+	expect(results.map((row) => row.file_id)).toEqual(['first', 'second', 'third']);
+	expect(await db.prepare('SELECT created_by FROM post_queue').first('created_by')).toBe(founder.id);
+	expect(await db.prepare('SELECT COUNT(*) as n FROM post_capture_sessions').first('n')).toBe(0);
+});
+
+it('opens group personal stats and edits bot button settings only through authorized owner replies', async () => {
+	const t = await setup();
+	const { getButtonLayout } = await import('../src/telegram/db/buttonLayouts.js');
+	const act = { user: founder };
+	await t.message('/start', act);
+	const menu = t.sends().at(-1);
+	await t.tap('m:st', menu, founder);
+	expect(t.stored(group.id, menu.message_id).text).toContain('کانال‌های شما');
+	await t.message('/chess', act);
+	const chess = t.sends().at(-1);
+	expect(buttons(chess)).toContain('cg:stats');
+	await t.tap('cg:stats', chess, founder);
+	expect(t.stored(group.id, chess.message_id).text).toContain('آمار شطرنج');
+	await t.message('/buttons', act);
+	const editor = t.sends().at(-1);
+	const tap = (data) => t.tap(data, t.stored(group.id, editor.message_id), founder);
+	await tap('bm:s:home');
+	const item = buttons(t.stored(group.id, editor.message_id)).find((data) => data.startsWith('bm:b:home:'));
+	await tap(item);
+	const rename = buttons(t.stored(group.id, editor.message_id)).find((data) => data.startsWith('bm:n:'));
+	await tap(rename);
+	const prompt = t.sends().at(-1);
+	await t.message('wrong author', { user: alice, reply_to_message: prompt });
+	await t.message('wrong topic', { ...act, thread: topic + 1, reply_to_message: prompt });
+	expect((await getButtonLayout(db, 'home')).layout.revision).toBe(0);
+	await t.message('new button label', { ...act, reply_to_message: prompt });
+	expect((await getButtonLayout(db, 'home')).layout.builtIn[item.split(':').at(-1)].label).toBe('new button label');
+});
+
+it('rechecks a manager role on group replies and expires old group prompts without touching private sessions', async () => {
+	const t = await setup();
+	await t.message('/start', { user: bob });
+	await db.prepare('UPDATE users SET role = 3 WHERE id = ?').bind(bob.id).run();
+	await t.message('/start', { user: bob });
+	const menu = t.sends().at(-1);
+	await t.tap('m:a', menu, bob);
+	const old = t.sends().at(-1);
+	const newChannel = { ...channel, id: -1008912500821 };
+	const forwarded = { type: 'channel', date: now / 1000, chat: newChannel, message_id: 52 };
+	t.members.set(bob.id, 'creator');
+	await db.prepare('UPDATE users SET role = 0 WHERE id = ?').bind(bob.id).run();
+	await t.message('role removed', { user: bob, reply_to_message: old, forward_origin: forwarded });
+	expect(await db.prepare('SELECT COUNT(*) AS n FROM channels').first('n')).toBe(0);
+	await db.prepare('UPDATE users SET role = 3 WHERE id = ?').bind(bob.id).run();
+	t.time.mockReturnValue(now + 300000);
+	await t.message('prompt expired', { user: bob, reply_to_message: old, forward_origin: forwarded });
+	expect(await db.prepare('SELECT COUNT(*) AS n FROM channels').first('n')).toBe(0);
+	await t.cron();
+	expect(await db.prepare('SELECT COUNT(*) AS n FROM ui_group_inputs').first('n')).toBe(0);
 });
 
 it('requires current group administration and the existing Shadow role to designate a non-public error-log group', async () => {

@@ -1,5 +1,6 @@
 import type { BotError, Context } from 'grammy';
 import { reportError } from './Error.js';
+import { isGroup, replyInContext } from '../services/groupInteractions.js';
 import { executionCtxStorage } from '../bot.js';
 import type { Env } from '../../types.js';
 
@@ -55,13 +56,13 @@ export async function handleGrammyError(botError: BotError<Context>, env: Env): 
 		}
 
 		// Friendly reply to the user (private chat or the chat where the update happened).
-		const userMsg = userMessageOf(error) ?? DEFAULT_USER_MESSAGE;
+		const userMsg = (isGroup(ctx) ? null : userMessageOf(error)) ?? DEFAULT_USER_MESSAGE;
 		if (ctx?.chat?.id) {
 			try {
 				if (ctx.callbackQuery) {
 					await ctx.answerCallbackQuery({ text: userMsg.slice(0, 200), show_alert: true });
 				} else {
-					await ctx.reply(userMsg);
+					await replyInContext(ctx, userMsg);
 				}
 			} catch (replyErr) {
 				console.error('Failed to notify user of error:', replyErr);

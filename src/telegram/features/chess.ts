@@ -251,7 +251,11 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 		}
 		const group = isGroup(ctx);
 		const [stats, activeGame] = await Promise.all([userId && !group ? getChessStats(db, userId) : Promise.resolve(null), activeFor(ctx)]);
-		return renderScreen(ctx, chessHomeText({ stats, activeGame, group }), chessHomeKeyboard({ activeGame, group }));
+		return renderScreen(
+			ctx,
+			chessHomeText({ stats, activeGame, group }),
+			chessHomeKeyboard({ activeGame, group, groupStats: ctx.groupManager }),
+		);
 	};
 
 	bot.command('chess', openHome);

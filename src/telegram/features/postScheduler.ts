@@ -1,3 +1,13 @@
+import {
+	replyInContext,
+	isGroup,
+	groupInputData,
+	sendGroupInput,
+	takeGroupInput,
+	groupReplyOptions,
+	groupAlbumId,
+	groupInputRef,
+} from '../services/groupInteractions.js';
 import { isPrivateDialogId } from '../utils/privateDialog.js';
 /**
  * فیچر «کپی و زمان‌بندی پست».
@@ -80,6 +90,7 @@ import {
 	setRuleEnabled,
 	startCaptureSession,
 	startEditSession,
+	type CaptureSession,
 	updateItemContent,
 } from '../db/postQueue.js';
 import { notifyQueued, publishOne, type SchedulerApi } from '../publishQueue.js';
@@ -117,7 +128,7 @@ import {
 	schedulerHomeKeyboard,
 	schedulerHomeText,
 } from '../ui/schedulerScreens.js';
-import { getForwardedChannel } from './channels.js';
+import { getForwardedChannel, getGroupChannelReference } from './channels.js';
 
 /** عمر جلسه‌های «منتظر فوروارد» و «منتظر متن» */
 const SESSION_TTL_SECONDS = 15 * SECONDS_PER_MINUTE;
@@ -235,6 +246,16 @@ export function postSchedulerFeature(
 		await openChannel(ctx, Number(ctx.match[1]));
 	});
 
+	const capturePrompt = (ctx: Context, session: CaptureSession, text: string) =>
+		sendGroupInput(
+			ctx,
+			'capture',
+			session,
+			`${text}\n\nبه همین پیام پاسخ دهید. اطلاعات محرمانه نفرستید. برای لغو، در پاسخ /cancel بزنید.`,
+			SESSION_TTL_SECONDS * 1000,
+		);
+	const queueRecipient = (ctx: Context) => (isGroup(ctx) ? ctx.from!.id : (ctx.chat?.id ?? ctx.from!.id));
+
 	// ── افزودن منبع ──
 	bot.callbackQuery(/^ps:src:(-?\d+)$/, async (ctx) => {
 		const channelId = Number(ctx.match[1]);
@@ -244,14 +265,18 @@ export function postSchedulerFeature(
 		if (!channel) return toast(ctx, 'کانال پیدا نشد.');
 
 		const now = nowSeconds();
-		await startCaptureSession(db, {
-			userId: ctx.from.id,
+		const session: CaptureSession = {
 			targetChannelId: channelId,
 			mode: 'source',
 			delayMinutes: DEFAULT_DELAY_MINUTES,
 			expiresAt: now + SESSION_TTL_SECONDS,
-		});
+		};
 
+		if (isGroup(ctx)) {
+			await renderScreen(ctx, addSourceText(channel.title), addSourceKeyboard(channelId));
+			return capturePrompt(ctx, session, 'یک پست از کانال مبدأ، نام کاربری عمومی یا شناسهٔ عددی آن را بفرستید.');
+		}
+		await startCaptureSession(db, { ...session, userId: ctx.from.id });
 		return renderScreen(ctx, addSourceText(channel.title), addSourceKeyboard(channelId));
 	});
 
@@ -271,14 +296,18 @@ export function postSchedulerFeature(
 		const rules = await listRulesForTarget(db, channelId);
 		const delay = rules[0]?.delayMinutes ?? DEFAULT_DELAY_MINUTES;
 
-		await startCaptureSession(db, {
-			userId: ctx.from.id,
+		const session: CaptureSession = {
 			targetChannelId: channelId,
 			mode: 'manual',
 			delayMinutes: delay,
 			expiresAt: now + SESSION_TTL_SECONDS,
-		});
+		};
 
+		if (isGroup(ctx)) {
+			await renderScreen(ctx, manualCaptureText(channel?.title ?? String(channelId), delay), manualCaptureKeyboard(channelId));
+			return capturePrompt(ctx, session, 'متن، رسانه یا پستی که می‌خواهید زمان‌بندی شود را بفرستید.');
+		}
+		await startCaptureSession(db, { ...session, userId: ctx.from.id });
 		return renderScreen(ctx, manualCaptureText(channel?.title ?? String(channelId), delay), manualCaptureKeyboard(channelId));
 	});
 
@@ -294,14 +323,18 @@ export function postSchedulerFeature(
 		const channel = await getChannelByTelegramId(db, channelId);
 		if (!channel) return toast(ctx, 'کانال پیدا نشد.');
 
-		await startCaptureSession(db, {
-			userId: ctx.from.id,
+		const session: CaptureSession = {
 			targetChannelId: channelId,
 			mode: 'x',
 			delayMinutes: DEFAULT_DELAY_MINUTES,
 			expiresAt: nowSeconds() + SESSION_TTL_SECONDS,
-		});
+		};
 
+		if (isGroup(ctx)) {
+			await renderScreen(ctx, xSourceText(channel.title), xSourceKeyboard(channelId));
+			return capturePrompt(ctx, session, 'نام کاربری حساب X را بفرستید.');
+		}
+		await startCaptureSession(db, { ...session, userId: ctx.from.id });
 		return renderScreen(ctx, xSourceText(channel.title), xSourceKeyboard(channelId));
 	});
 
@@ -315,6 +348,7 @@ export function postSchedulerFeature(
 		chatId: number,
 		rawHandle: string,
 		delayMinutes: number,
+		claim?: () => Promise<boolean>,
 	): Promise<{ ok: true; handle: string } | { ok: false; message: string; invalidInput?: true }> => {
 		if (!isXSourcesEnabled(env)) return { ok: false, message: X_SUSPENDED_MESSAGE };
 
@@ -340,6 +374,7 @@ export function postSchedulerFeature(
 		if (feed.ok !== true) return { ok: false, message: `❌ ${feed.error ?? 'خواندن X ممکن نشد.'}` };
 
 		const now = nowSeconds();
+		if (claim && !(await claim())) return { ok: false, message: 'این درخواست دیگر فعال نیست.' };
 		const sourceChannelId = xSourceChannelId(handle);
 		const ruleId = await saveSourceRule(db, {
 			sourceChannelId,
@@ -370,14 +405,18 @@ export function postSchedulerFeature(
 		const channel = await getChannelByTelegramId(db, channelId);
 		if (!channel) return toast(ctx, 'کانال پیدا نشد.');
 
-		await startCaptureSession(db, {
-			userId: ctx.from.id,
+		const session: CaptureSession = {
 			targetChannelId: channelId,
 			mode: 'public',
 			delayMinutes: DEFAULT_DELAY_MINUTES,
 			expiresAt: nowSeconds() + SESSION_TTL_SECONDS,
-		});
+		};
 
+		if (isGroup(ctx)) {
+			await renderScreen(ctx, publicSourceText(channel.title), publicSourceKeyboard(channelId));
+			return capturePrompt(ctx, session, 'نام کاربری عمومی کانال مبدأ را بفرستید.');
+		}
+		await startCaptureSession(db, { ...session, userId: ctx.from.id });
 		return renderScreen(ctx, publicSourceText(channel.title), publicSourceKeyboard(channelId));
 	});
 
@@ -391,6 +430,7 @@ export function postSchedulerFeature(
 		chatId: number,
 		rawUsername: string,
 		delayMinutes: number,
+		claim?: () => Promise<boolean>,
 	): Promise<{ ok: true } | { ok: false; message: string; invalidInput?: true }> => {
 		if (!isValidChannelUsername(rawUsername)) {
 			return { ok: false, invalidInput: true, message: '❌ آدرس کانال درست نیست. نمونه‌ی درست: <code>@my_channel</code>' };
@@ -407,6 +447,7 @@ export function postSchedulerFeature(
 		if (feed.ok === false) return { ok: false, message: `❌ ${feed.error}` };
 
 		const now = nowSeconds();
+		if (claim && !(await claim())) return { ok: false, message: 'این درخواست دیگر فعال نیست.' };
 		const ruleId = await saveSourceRule(db, {
 			sourceChannelId: publicSourceChannelId(username),
 			sourceTitle: `@${username}`,
@@ -435,15 +476,18 @@ export function postSchedulerFeature(
 		if (userId === undefined || !(await canManage(db, channelId, userId))) return toast(ctx, 'دسترسی ندارید.');
 
 		const channel = await getChannelByTelegramId(db, channelId);
-		const result = await registerPublicSource(userId, channelId, ctx.chat?.id ?? userId, username, DEFAULT_DELAY_MINUTES);
+		const result = await registerPublicSource(userId, channelId, queueRecipient(ctx), username, DEFAULT_DELAY_MINUTES);
 
 		if (result.ok === false) {
 			await toast(ctx, 'انجام نشد.');
-			return ctx.reply(result.message);
+			return replyInContext(ctx, result.message);
 		}
 		await toast(ctx, 'اضافه شد.');
 
-		await ctx.reply(publicSourceAddedText(`@${normalizeUsername(username)}`, channel?.title ?? String(channelId), DEFAULT_DELAY_MINUTES));
+		await replyInContext(
+			ctx,
+			publicSourceAddedText(`@${normalizeUsername(username)}`, channel?.title ?? String(channelId), DEFAULT_DELAY_MINUTES),
+		);
 		return openChannel(ctx, channelId);
 	});
 
@@ -483,7 +527,7 @@ export function postSchedulerFeature(
 			targetChannelId = post.targetChannelId;
 		}
 		if (!(await canManage(db, targetChannelId, ctx.from?.id))) return 'دسترسی ندارید.';
-		if (kind === 's' && requireCapture) {
+		if (kind === 's' && requireCapture && !isGroup(ctx)) {
 			const capture = await findCaptureSession(db, ctx.from!.id, nowSeconds());
 			if (capture?.mode !== 'source' || capture.targetChannelId !== id) return 'دوباره «افزودن منبع» را باز کن.';
 		}
@@ -492,8 +536,16 @@ export function postSchedulerFeature(
 
 	async function applyDelay(ctx: Context, target: DelayTarget, minutes: number, now: number) {
 		const notify = (message: string, alert = false) =>
-			ctx.callbackQuery ? (alert ? toastAlert(ctx, message) : toast(ctx, message)) : ctx.reply(message);
+			ctx.callbackQuery ? (alert ? toastAlert(ctx, message) : toast(ctx, message)) : replyInContext(ctx, message);
 		if (target.kind === 's') {
+			if (isGroup(ctx)) {
+				await notify(`تأخیر ${formatDelay(minutes)} ثبت شد.`);
+				return capturePrompt(
+					ctx,
+					{ targetChannelId: target.id, mode: 'source', delayMinutes: minutes, expiresAt: now + SESSION_TTL_SECONDS },
+					'یک پست از کانال مبدأ، نام کاربری عمومی یا شناسهٔ عددی آن را بفرستید.',
+				);
+			}
 			await startCaptureSession(db, {
 				userId: ctx.from!.id,
 				targetChannelId: target.id,
@@ -521,16 +573,18 @@ export function postSchedulerFeature(
 		if (typeof target === 'string') return toast(ctx, target);
 		const now = nowSeconds();
 		if (!isValidDelayMinutes(minutes, now)) return toastAlert(ctx, 'این مدت قابل زمان‌بندی نیست.');
-		const key = delayPromptKey(ctx.from!.id);
-		const raw = await getSetting(db, key);
-		if (raw && readDelayPrompt(raw)?.scope === scope) await consumeSetting(db, key, raw);
+		if (!isGroup(ctx)) {
+			const key = delayPromptKey(ctx.from!.id);
+			const raw = await getSetting(db, key);
+			if (raw && readDelayPrompt(raw)?.scope === scope) await consumeSetting(db, key, raw);
+		}
 		return applyDelay(ctx, target, minutes, now);
 	}
 
 	bot.callbackQuery(/^ps:ds:([rp]-?\d+):(\d+)$/, (ctx) => applyPreset(ctx, ctx.match[1]!, Number(ctx.match[2])));
 
 	bot.callbackQuery(/^ps:dc:([rps]-?\d+)$/, async (ctx) => {
-		if (ctx.chat?.type !== 'private') return toastAlert(ctx, 'تأخیر سفارشی را در چت خصوصی بات وارد کن.');
+		if (!isGroup(ctx) && ctx.chat?.type !== 'private') return;
 		const scope = ctx.match[1]!;
 		const target = await delayTarget(ctx, scope, true);
 		if (typeof target === 'string') return toastAlert(ctx, target);
@@ -541,6 +595,7 @@ export function postSchedulerFeature(
 				: target.kind === 'r'
 					? `برای پست‌های بعدیِ «${target.name}»`
 					: `برای منبع جدید کانال «${(await getChannelByTelegramId(db, target.id))?.title ?? target.name}»`;
+		if (isGroup(ctx)) return sendGroupInput(ctx, 'delay', { scope }, customDelayPromptText(label), SESSION_TTL_SECONDS * 1000);
 		const prompt = await replyTransient(ctx, db, customDelayPromptText(label), { reply_markup: { force_reply: true } });
 		await setSetting(
 			db,
@@ -599,7 +654,11 @@ export function postSchedulerFeature(
 
 		const channel = await getChannelByTelegramId(db, post.targetChannelId);
 		const now = nowSeconds();
-		return renderScreen(ctx, postDetailText(post, channel?.title ?? String(post.targetChannelId), now), postDetailKeyboard(post, now));
+		return renderScreen(
+			ctx,
+			postDetailText(post, channel?.title ?? String(post.targetChannelId), now, !isGroup(ctx)),
+			postDetailKeyboard(post, now),
+		);
 	};
 
 	bot.callbackQuery(/^ps:p:(\d+)$/, async (ctx) => {
@@ -663,6 +722,17 @@ export function postSchedulerFeature(
 		const editChatId = ctx.chat?.id ?? post.previewChatId ?? post.createdBy;
 		if (editChatId === null) return toast(ctx, 'چت مقصد این پست پیدا نشد.');
 
+		if (isGroup(ctx)) {
+			await toast(ctx, 'متن تازه را در پاسخ به پیام بعدی بنویسید.');
+			return sendGroupInput(
+				ctx,
+				'draft',
+				{ postId, targetMessageId: item.sourceMessageId },
+				awaitingEditText(field, item.text) + '\nبه همین پیام پاسخ دهید؛ اطلاعات محرمانه نفرستید.',
+				SESSION_TTL_SECONDS * 1000,
+				{ parse_mode: 'HTML' },
+			);
+		}
 		await startEditSession(db, {
 			postId,
 			userId: ctx.from.id,
@@ -679,7 +749,7 @@ export function postSchedulerFeature(
 	bot.callbackQuery(/^ps:txtcancel:(\d+)$/, async (ctx) => {
 		const userId = ctx.from?.id;
 		if (userId === undefined) return toast(ctx, 'شناسه‌ی کاربر پیدا نشد.');
-		await clearEditSession(db, userId);
+		if (!isGroup(ctx)) await clearEditSession(db, userId);
 		await openPost(ctx, Number(ctx.match[1]));
 	});
 
@@ -709,7 +779,7 @@ export function postSchedulerFeature(
 		if (post.sourceChannelId < -1_000_000 && post.sourceUsername) {
 			const item = post.items[0];
 			if (!item) return toast(ctx, 'این پست محتوایی ندارد.');
-			await ctx.reply(feedPostLink(post.sourceUsername, item.sourceMessageId), {
+			await replyInContext(ctx, feedPostLink(post.sourceUsername, item.sourceMessageId), {
 				link_preview_options: { is_disabled: false },
 			});
 			return toast(ctx, 'پیش‌نمایش ارسال شد.');
@@ -719,7 +789,7 @@ export function postSchedulerFeature(
 		if (!first) return toast(ctx, 'این پست محتوایی ندارد.');
 
 		try {
-			await ctx.api.copyMessage(chatId, post.sourceChannelId, first.sourceMessageId);
+			await ctx.api.copyMessage(chatId, post.sourceChannelId, first.sourceMessageId, isGroup(ctx) ? groupReplyOptions(ctx) : undefined);
 			await toast(ctx, 'پیش‌نمایش ارسال شد.');
 		} catch {
 			await toastAlert(ctx, 'نسخه‌ی اصلی در کانال مبدأ پیدا نشد (شاید حذف شده باشد).');
@@ -746,6 +816,22 @@ export function postSchedulerFeature(
 	// The custom delay prompt never captures an ordinary message or a different feature's input.
 	bot.on('message:text', async (ctx, next) => {
 		const reply = ctx.message.reply_to_message;
+		if (isGroup(ctx)) {
+			const prompt = groupInputData<Pick<DelayPrompt, 'scope'>>(ctx, 'delay');
+			if (!prompt) return next();
+			const text = ctx.message.text.trim();
+			if (/^\/cancel(?:@\w+)?$/i.test(text)) {
+				if (await takeGroupInput(ctx, 'delay')) await replyInContext(ctx, 'تأخیر سفارشی لغو شد؛ چیزی تغییر نکرد.');
+				return;
+			}
+			const target = await delayTarget(ctx, prompt.scope, true);
+			if (typeof target === 'string') return replyInContext(ctx, target);
+			const now = nowSeconds();
+			const minutes = parseDelayInput(text, now);
+			if (minutes === null) return replyInContext(ctx, `این مدت پذیرفته نشد. ${CUSTOM_DELAY_INSTRUCTIONS}`);
+			if (await takeGroupInput(ctx, 'delay')) return applyDelay(ctx, target, minutes, now);
+			return;
+		}
 		if (ctx.chat.type !== 'private' || reply?.from?.id !== ctx.me.id || !reply.text?.startsWith(`${CUSTOM_DELAY_HEADING}\n`)) {
 			return next();
 		}
@@ -764,13 +850,13 @@ export function postSchedulerFeature(
 		}
 		if (cancel) {
 			return (await consumeSetting(db, key, raw))
-				? ctx.reply('تأخیر سفارشی لغو شد؛ چیزی تغییر نکرد.')
+				? replyInContext(ctx, 'تأخیر سفارشی لغو شد؛ چیزی تغییر نکرد.')
 				: replyTransient(ctx, db, staleMessage);
 		}
 		const target = await delayTarget(ctx, prompt.scope, true);
 		if (typeof target === 'string') {
 			await consumeSetting(db, key, raw);
-			return ctx.reply(target);
+			return replyInContext(ctx, target);
 		}
 		const minutes = parseDelayInput(text, now);
 		if (minutes === null) return replyTransient(ctx, db, `این مدت پذیرفته نشد. حداقل ۱ دقیقه وارد کن. ${CUSTOM_DELAY_INSTRUCTIONS}`);
@@ -783,56 +869,62 @@ export function postSchedulerFeature(
 	// menu آن را مصرف نکند به اینجا می‌رسیم.
 	bot.on('message:text', async (ctx: Context, next: () => Promise<void>) => {
 		const userId = ctx.from?.id;
-		if (!userId || ctx.chat?.type !== 'private') return next();
-
-		const { edit: session } = await loadSessions(ctx, userId, nowSeconds());
+		const group = isGroup(ctx);
+		if (!userId || (!group && ctx.chat?.type !== 'private')) return next();
+		const session = group
+			? groupInputData<{ postId: number; targetMessageId: number }>(ctx, 'draft')
+			: (await loadSessions(ctx, userId, nowSeconds())).edit;
+		const close = async () => (group ? takeGroupInput(ctx, 'draft') : (await clearEditSession(db, userId), true));
 		if (!session) return next();
 
 		const text = ctx.message?.text ?? '';
 		if (text.startsWith('/cancel')) {
-			await clearEditSession(db, userId);
-			await openPost(ctx, session.postId);
+			if (await close()) await openPost(ctx, session.postId);
 			return;
 		}
 		if (text.startsWith('/')) {
-			await clearEditSession(db, userId);
+			await close();
 			return next();
 		}
 
 		const post = await getPost(db, session.postId);
 		if (!post) {
-			await clearEditSession(db, userId);
+			await close();
 			return toast(ctx, 'این پست دیگر وجود ندارد.');
 		}
 		if (!(await canManage(db, post.targetChannelId, userId))) {
-			await clearEditSession(db, userId);
+			await close();
 			return toast(ctx, 'دسترسی به این کانال را از دست داده‌اید.');
 		}
 
 		// قالب‌بندی کاربر (بولد/لینک/اسپویلر) حفظ می‌شود: خودِ entities را ذخیره می‌کنیم
 		// و در زمان ارسال با پارامتر entities می‌فرستیم — نه HTML دست‌ساز.
 		const entities = ctx.message?.entities ?? null;
+		if (group && !(await close())) return;
 		await updateItemContent(db, session.postId, session.targetMessageId, { text, entities }, nowSeconds());
-		await clearEditSession(db, userId);
+		if (!group) await close();
 
 		const hasPrivatePreview = isPrivateDialogId(post.previewChatId ?? post.createdBy);
-		await ctx.reply(
+		await replyInContext(
+			ctx,
 			hasPrivatePreview
 				? '✅ ذخیره شد. پیش‌نمایش به‌روز شد؛ همین متن در کانال منتشر می‌شود.'
 				: '✅ ذخیره شد. متن تازه را می‌توانید در صف خصوصی ببینید.',
 		);
 		await notifyQueued(schedulerApi(ctx), db, session.postId, nowSeconds());
+		if (group) await openPost(ctx, session.postId);
 		return;
 	});
 
 	// ── فوروارد برای «افزودن منبع» یا «کپی دستی» ──
 	bot.on('message', async (ctx: Context, next: () => Promise<void>) => {
 		const userId = ctx.from?.id;
-		if (!userId || ctx.chat?.type !== 'private') return next();
+		const group = isGroup(ctx);
+		if (!userId || (!group && ctx.chat?.type !== 'private')) return next();
 
 		const now = nowSeconds();
 		const message = ctx.message;
-		const groupId = message?.media_group_id;
+		const groupId = message?.media_group_id && groupAlbumId(ctx, message.media_group_id);
 		if (message && groupId) {
 			const existing = await findManualAlbum(db, userId, groupId);
 			if (existing) {
@@ -847,23 +939,24 @@ export function postSchedulerFeature(
 				return;
 			}
 		}
-		const { capture: session } = await loadSessions(ctx, userId, now);
+		const session = group ? groupInputData<CaptureSession>(ctx, 'capture') : (await loadSessions(ctx, userId, now)).capture;
+		const close = async () => (group ? takeGroupInput(ctx, 'capture') : (await clearCaptureSession(db, userId), true));
 		if (!session) return next();
 
 		// دستورها جلسه را نمی‌شکنند: `/cancel` جلسه را می‌بندد و بقیه‌ی دستورها
 		// به فیچرهای خودشان می‌رسند (وگرنه «/cancel را بزن» در متن بی‌اثر بود).
 		const incoming = ctx.message?.text ?? '';
 		if (incoming.startsWith('/')) {
-			if (incoming === '/cancel' || incoming.startsWith('/cancel ')) {
-				await clearCaptureSession(db, userId);
-				return ctx.reply('لغو شد. هر وقت خواستی از /schedule دوباره شروع کن.');
+			if (/^\/cancel(?:@\w+)?(?:\s|$)/i.test(incoming)) {
+				if (!(await close())) return;
+				return replyInContext(ctx, 'لغو شد. هر وقت خواستی از /schedule دوباره شروع کن.');
 			}
 			return next();
 		}
 
 		if (!(await canManage(db, session.targetChannelId, userId))) {
-			await clearCaptureSession(db, userId);
-			return ctx.reply('⛔️ دسترسی به کانال مقصد را از دست داده‌اید.');
+			await close();
+			return replyInContext(ctx, '⛔️ دسترسی به کانال مقصد را از دست داده‌اید.');
 		}
 
 		const channel = await getChannelByTelegramId(db, session.targetChannelId);
@@ -872,26 +965,32 @@ export function postSchedulerFeature(
 		// حالت X: کاربر باید handle حساب را بفرستد
 		if (session.mode === 'x') {
 			if (!isXSourcesEnabled(env)) {
-				await clearCaptureSession(db, userId);
-				return ctx.reply(X_SUSPENDED_MESSAGE, { parse_mode: 'HTML' });
+				await close();
+				return replyInContext(ctx, X_SUSPENDED_MESSAGE, { parse_mode: 'HTML' });
 			}
 
-			const result = await registerXSource(userId, session.targetChannelId, ctx.chat.id, ctx.message?.text ?? '', session.delayMinutes);
+			const result = await registerXSource(
+				userId,
+				session.targetChannelId,
+				queueRecipient(ctx),
+				ctx.message?.text ?? '',
+				session.delayMinutes,
+			);
 
 			if (result.ok === false) {
 				// اگر فقط آدرس اشتباه بود، جلسه باز می‌ماند؛ اگر پیکربندی سرور
 				// ناقص است، جلسه را می‌بندیم تا کاربر سردرگم نشود.
 				if (result.message.includes('X_BEARER_TOKEN')) {
-					await clearCaptureSession(db, userId);
-					return ctx.reply(result.message, { parse_mode: 'HTML' });
+					await close();
+					return replyInContext(ctx, result.message, { parse_mode: 'HTML' });
 				}
 				return result.invalidInput
 					? replyTransient(ctx, db, result.message, { parse_mode: 'HTML' })
-					: ctx.reply(result.message, { parse_mode: 'HTML' });
+					: replyInContext(ctx, result.message, { parse_mode: 'HTML' });
 			}
 
-			await clearCaptureSession(db, userId);
-			await ctx.reply(xSourceAddedText(result.handle, targetTitle, session.delayMinutes), {
+			await close();
+			await replyInContext(ctx, xSourceAddedText(result.handle, targetTitle, session.delayMinutes), {
 				parse_mode: 'HTML',
 			});
 			return openChannel(ctx, session.targetChannelId);
@@ -900,21 +999,30 @@ export function postSchedulerFeature(
 		// حالت ۰: منبع عمومی — کاربر باید @یوزرنیم بفرستد
 		if (session.mode === 'public') {
 			const text = (ctx.message?.text ?? '').trim();
-			const result = await registerPublicSource(userId, session.targetChannelId, ctx.chat.id, text, session.delayMinutes);
+			const result = await registerPublicSource(
+				userId,
+				session.targetChannelId,
+				queueRecipient(ctx),
+				text,
+				session.delayMinutes,
+				group ? close : undefined,
+			);
 			if (result.ok === false) {
 				// جلسه باز می‌ماند تا کاربر آدرس درست را بفرستد (یا /cancel بزند)
-				return result.invalidInput ? replyTransient(ctx, db, result.message) : ctx.reply(result.message);
+				return result.invalidInput ? replyTransient(ctx, db, result.message) : replyInContext(ctx, result.message);
 			}
 
-			await clearCaptureSession(db, userId);
-			await ctx.reply(publicSourceAddedText(`@${normalizeUsername(text)}`, targetTitle, session.delayMinutes));
+			await close();
+			await replyInContext(ctx, publicSourceAddedText(`@${normalizeUsername(text)}`, targetTitle, session.delayMinutes));
 			return openChannel(ctx, session.targetChannelId);
 		}
 
 		// حالت ۱: ثبت منبع — از فوروارد می‌فهمیم کانال مبدأ کدام است
 		if (session.mode === 'source') {
-			const source = getForwardedChannel(ctx.message);
+			const source = group ? await getGroupChannelReference(ctx) : getForwardedChannel(ctx.message);
 			if (!source) {
+				if (group)
+					return replyInContext(ctx, 'کانال پیدا نشد. در پاسخ به درخواست اصلی، پست، نام کاربری عمومی یا شناسهٔ عددی کانال را بفرستید.');
 				return replyTransient(ctx, db, '❌ این پیام از یک کانال فوروارد نشده است.\nیک پست از کانال مبدأ را فوروارد کن، یا /cancel را بزن.');
 			}
 
@@ -929,7 +1037,8 @@ export function postSchedulerFeature(
 							.text('🌐 افزودن بدون عضویت', `ps:usepub:${session.targetChannelId}:${source.username}`)
 							.row()
 							.text('🔙 بازگشت', `ps:c:${session.targetChannelId}`);
-						return ctx.reply(
+						return replyInContext(
+							ctx,
 							`بات در کانال «${source.title}» ادمین نیست.\n\n` +
 								'دو راه داری:\n' +
 								'۱. بات را در آن کانال ادمین کن (کامل‌ترین حالت: هر نوع محتوایی کپی می‌شود).\n' +
@@ -937,14 +1046,15 @@ export function postSchedulerFeature(
 							{ reply_markup: kb },
 						);
 					}
-					return ctx.reply(`❌ بات در کانال «${source.title}» ادمین نیست.\nاول بات را ادمین کن، بعد دوباره فوروارد کن.`);
+					return replyInContext(ctx, `❌ بات در کانال «${source.title}» ادمین نیست.\nاول بات را ادمین کن، بعد دوباره فوروارد کن.`);
 				}
 			} catch (err) {
 				console.error('[postScheduler] getChatMember failed:', err);
-				return ctx.reply('❌ نتوانستم وضعیت بات در کانال مبدأ را بررسی کنم. مطمئن شو بات ادمین آن کانال است.');
+				return replyInContext(ctx, '❌ نتوانستم وضعیت بات در کانال مبدأ را بررسی کنم. مطمئن شو بات ادمین آن کانال است.');
 			}
 
 			const now = nowSeconds();
+			if (group && !(await close())) return;
 			await saveSourceRule(db, {
 				sourceChannelId: source.id,
 				sourceTitle: source.title ?? null,
@@ -952,12 +1062,13 @@ export function postSchedulerFeature(
 				targetChannelId: session.targetChannelId,
 				delayMinutes: session.delayMinutes,
 				addedBy: userId,
-				notifyChatId: ctx.chat.id,
+				notifyChatId: queueRecipient(ctx),
 				now,
 			});
-			await clearCaptureSession(db, userId);
+			await close();
 
-			await ctx.reply(
+			await replyInContext(
+				ctx,
 				`✅ کانال مبدأ «${source.title}» ثبت شد.\nتأخیر: ${formatDelay(session.delayMinutes)}\n\n` +
 					'از این به بعد هر پست تازه‌ای در آن کانال، پیش از انتشار برایت فرستاده می‌شود.',
 			);
@@ -966,11 +1077,19 @@ export function postSchedulerFeature(
 
 		// حالت ۲: فوروارد یک آلبوم، چند update جدا از هم دارد. پیش‌نمایش را کرون پس از پایان جمع‌آوری می‌فرستد.
 		if (!message) {
-			await clearCaptureSession(db, userId);
-			return ctx.reply('⛔️ پیامی برای کپی پیدا نشد.');
+			await close();
+			return replyInContext(ctx, '⛔️ پیامی برای کپی پیدا نشد.');
 		}
 		if (groupId) {
-			const result = await captureManualAlbum(db, message, groupId, userId, session, now);
+			const result = await captureManualAlbum(
+				db,
+				message,
+				groupId,
+				userId,
+				session,
+				now,
+				group ? groupInputRef(ctx, 'capture') : undefined,
+			);
 			if (result.action === 'collecting' && result.isNew) {
 				await replyTransient(ctx, db, '⏳ آلبوم در حال جمع‌آوری است. پیش‌نمایش بعد از جمع‌آوری می‌رسد.');
 			}
@@ -979,28 +1098,33 @@ export function postSchedulerFeature(
 
 		const reason = unsupportedReason(message);
 		if (reason) {
-			await clearCaptureSession(db, userId);
-			return ctx.reply(`⛔️ این نوع پست (${reason}) پشتیبانی نمی‌شود.`);
+			await close();
+			return replyInContext(ctx, `⛔️ این نوع پست (${reason}) پشتیبانی نمی‌شود.`);
 		}
 
 		const item = extractPostItem(message);
 		if (!item) {
-			await clearCaptureSession(db, userId);
-			return ctx.reply('⛔️ از این پیام محتوایی برای کپی پیدا نشد.');
+			await close();
+			return replyInContext(ctx, '⛔️ از این پیام محتوایی برای کپی پیدا نشد.');
 		}
 
+		if (group && !(await close())) return;
 		const queued = await queueManualPost(db, [item], {
 			targetChannelId: session.targetChannelId,
 			delayMinutes: session.delayMinutes,
 			createdBy: userId,
 			now,
 		});
-		await clearCaptureSession(db, userId);
+		await close();
 
-		if (!queued) return ctx.reply('⚠️ ثبت نشد؛ دوباره تلاش کن.');
+		if (!queued) return replyInContext(ctx, '⚠️ ثبت نشد؛ دوباره تلاش کن.');
 
 		await notifyQueued(schedulerApi(ctx), db, queued.postId, now);
-		return ctx.reply(`✅ ثبت شد برای «${targetTitle}». تأخیر: ${formatDelay(session.delayMinutes)}`);
+		if (group) {
+			await replyInContext(ctx, `✅ ثبت شد برای «${targetTitle}». تأخیر: ${formatDelay(session.delayMinutes)}`);
+			return openPost(ctx, queued.postId);
+		}
+		return replyInContext(ctx, `✅ ثبت شد برای «${targetTitle}». تأخیر: ${formatDelay(session.delayMinutes)}`);
 	});
 
 	// ── پست‌های تازه‌ی کانال مبدأ ──

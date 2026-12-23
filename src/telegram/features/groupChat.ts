@@ -3,17 +3,59 @@ import { isGroup, privateUrl, replyInGroup, sendGroupEcho } from '../services/gr
 import { renderScreen, toast } from '../ui/render.js';
 
 function home(ctx: Context) {
+	const visibility = ctx.groupVisibility;
+	if (!visibility) return;
+	const menu = new InlineKeyboard();
+	if (visibility.chess) menu.text('♟ شطرنج', 'cg:h');
+	if (visibility.echo) menu.text('🔁 بازگویی متن', 'g:echo');
+	if (visibility.help) {
+		if (visibility.chess || visibility.echo) menu.row();
+		menu.text('ℹ️ راهنمای گروه', 'g:help');
+	}
+	const publicFeatures = visibility.chess || visibility.echo || visibility.help;
+	if (ctx.groupManager) {
+		if (publicFeatures) menu.row();
+		menu
+			.text('📋 کانال‌های من', 'm:l')
+			.text('➕ ثبت کانال', 'm:a')
+			.row()
+			.text('📅 زمان‌بندی و پیش‌نویس‌ها', 'ps:h')
+			.row()
+			.text('📈 آمار', 'm:st')
+			.text('⚙️ تنظیمات', 'm:se')
+			.row()
+			.text('🛡 پنل مدیریت', 'm:ad');
+	}
+	const hasFeatures = publicFeatures || ctx.groupManager;
+	const groupWarning = ctx.groupManager
+		? 'همهٔ اعضای گروه خروجی‌های شدو، از جمله اطلاعات کانال و پیش‌نویس‌هایی را که باز می‌کنید، می‌بینند.'
+		: 'همهٔ اعضای گروه می‌توانند خروجی‌های شدو را ببینند.';
+	const introduction = hasFeatures
+		? 'یکی از گزینه‌ها را انتخاب کنید. دکمه‌ها فقط برای کسی کار می‌کنند که منو را باز کرده.'
+		: 'در حال حاضر هیچ قابلیتی در گروه فعال نیست.';
 	return renderScreen(
 		ctx,
-		`🏠 <b>Shadow در گروه</b>\n\nشطرنج، بازگویی متن و راهنما اینجا در دسترس‌اند. دکمه‌های منو فقط برای کسی کار می‌کنند که آن را باز کرده.\n\nهمهٔ اعضای گروه می‌توانند پیام‌های اینجا را ببینند. برای کانال‌ها، زمان‌بندی و تنظیمات،  <a href="${privateUrl(ctx)}">گفت‌وگوی خصوصی</a> را باز کنید.`,
-		new InlineKeyboard().text('♟ شطرنج', 'cg:h').text('🔁 بازگویی متن', 'g:echo').row().text('ℹ️ راهنمای گروه', 'g:help'),
+		`🏠 <b>Shadow در گروه</b>\n\n${introduction}\n\n${groupWarning} برای اطلاعات محرمانه، <a href="${privateUrl(ctx)}">گفت‌وگوی خصوصی</a> را باز کنید.`,
+		hasFeatures ? menu : null,
 	);
 }
 
 function help(ctx: Context) {
+	const visibility = ctx.groupVisibility;
+	if (!visibility) return;
+	const instructions = [
+		visibility.chess && 'با /chess بازی خودتان را باز کنید.',
+		visibility.echo &&
+			'با /echo به‌همراه متن، آن را در همین گروه بازگو کنید؛ یا /echo را بدون متن بفرستید و به پیام درخواست خودتان پاسخ دهید.',
+	].filter(Boolean);
 	return renderScreen(
 		ctx,
-		`ℹ️ <b>راهنمای Shadow در گروه</b>\n\nبا /chess بازی خودتان را باز کنید. با /echo به‌همراه متن، آن را در همین گروه بازگو کنید؛ یا /echo را بدون متن بفرستید و به پیام درخواست پاسخ دهید. فقط شما می‌توانید از منوی خودتان استفاده کنید یا به درخواست خودتان پاسخ دهید.\n\nبرای اطلاعات غیرعمومی یا مدیریت کانال و صف، به Shadow <a href="${privateUrl(ctx)}">پیام خصوصی</a> بدهید.`,
+		[
+			'ℹ️ <b>راهنمای Shadow در گروه</b>',
+			...instructions,
+			'فقط شما می‌توانید از دکمه‌های منوی خودتان استفاده کنید. همهٔ اعضای گروه می‌توانند پیام‌های گروه را ببینند.',
+			`برای فرستادن اطلاعات محرمانه، به Shadow <a href="${privateUrl(ctx)}">پیام خصوصی</a> بدهید.`,
+		].join('\n\n'),
 		new InlineKeyboard().text('🏠 منوی گروه', 'g:home'),
 	);
 }
@@ -37,8 +79,8 @@ export function groupChatFeature(bot: Bot): void {
 		if (text.length > 4000) return replyInGroup(ctx, 'متن طولانی است. حداکثر ۴۰۰۰ نویسه بفرستید.');
 		await sendGroupEcho(ctx, text);
 	});
-	group.callbackQuery(['g:home', 'm:h'], home);
-	group.callbackQuery('g:help', help);
+	group.callbackQuery(['g:home', 'm:h', 'home'], home);
+	group.callbackQuery(['g:help', 'm:hp', 'help'], help);
 	group.callbackQuery('g:echo', async (ctx) => {
 		await toast(ctx, 'به پیام درخواست در گروه پاسخ دهید.');
 		// Selective ForceReply only targets the owner if we can address their original message.

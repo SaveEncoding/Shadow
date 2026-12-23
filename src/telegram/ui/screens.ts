@@ -294,15 +294,16 @@ export function adminHubText(userRole: number): string {
 }
 
 /** Re-export shape used by admin panel keyboard with home back to m:h */
-export function adminHubKeyboard(userRole: number, privateChat = false): InlineKeyboard {
+export function adminHubKeyboard(userRole: number, managementSettingsAvailable = false): InlineKeyboard {
 	const kb = sectionKeyboard('admin').text('📈 آمار نقش‌ها', 'm:st').text('📋 کاربران ویژه', 'admin:list_privileged').row();
 	if (userRole >= Role.FOUNDER) {
 		kb.text('👥 مدیریت نقش‌ها', 'admin:roles').row();
 	}
 	kb.text('🔔 اعلان‌های خودکار', 'admin:cron').row();
 	kb.text('⚙️ تنظیمات', 'm:se').row();
-	if (privateChat && userRole >= Role.DEVELOPER) {
+	if (managementSettingsAvailable && userRole >= Role.DEVELOPER) {
 		kb.text('🖼 کیفیت عکس‌های وب', 'admin:webimage').row();
+		kb.text('👥 قابلیت‌های عمومی گروه', 'admin:groups').row();
 		kb.text('🎛 مدیریت دکمه‌ها', 'bm').row();
 	}
 	kb.text('🏠 منوی اصلی', 'm:h');

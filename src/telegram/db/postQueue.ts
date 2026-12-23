@@ -1,3 +1,4 @@
+import { groupInputKey, groupInputWhere, type GroupInputRef } from './groupInputs.js';
 /**
  * لایه‌ی داده‌ی فیچر «کپی و زمان‌بندی پست».
  *
@@ -687,8 +688,24 @@ export async function appendManualAlbumItem(
 	now: number,
 	finalizeAt: number,
 	session: CaptureSession | null,
+	prompt?: GroupInputRef,
 ): Promise<AlbumAppendOutcome> {
 	const key = manualAlbumKey(userId, mediaGroupId);
+	if (session && prompt) {
+		const where = `${groupInputWhere} AND kind = 'capture' AND payload = ?`;
+		const binding = [...groupInputKey(prompt.message, prompt.userId), now * 1000, prompt.input.payload];
+		return appendAlbumItem(db, 0, key, item, now, finalizeAt, [
+			db
+				.prepare(
+					`INSERT INTO post_queue
+			 (source_channel_id, target_channel_id, media_group_id, status, publish_at, finalize_at, created_at, updated_at, created_by)
+			 SELECT 0, ?, ?, 'collecting', ?, ?, ?, ?, user_id FROM ui_group_inputs
+			 WHERE ${where} AND NOT EXISTS (${ALBUM_QUEUE})`,
+				)
+				.bind(session.targetChannelId, key, computePublishAt(now, session.delayMinutes), finalizeAt, now, now, ...binding, 0, key),
+			db.prepare(`DELETE FROM ui_group_inputs WHERE ${where} AND changes() = 1`).bind(...binding),
+		]);
+	}
 	const activeSession =
 		"user_id = ? AND mode = 'manual' AND target_channel_id = ? AND expires_at = ? AND delay_minutes = ? AND expires_at > ?";
 	const initialize = session

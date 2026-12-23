@@ -3,7 +3,7 @@ import { Role } from '../constants/roles.js';
 import type { Env } from '../../types.js';
 import { UserService } from '../services/userService.js';
 import { setErrorLogChatId, getErrorLogTarget } from '../db/settings.js';
-import { groupReplyOptions } from '../services/groupInteractions.js';
+import { groupReplyOptions, replyInContext } from '../services/groupInteractions.js';
 import { escapeHtml } from '../services/telegramService.js';
 
 /**
@@ -68,15 +68,15 @@ export function setErrorLogCommand(bot: Bot, env: Pick<Env, 'my_database' | 'FOU
 
 		const role = await userService.getEffectiveRole(fromId, env);
 		if (role < Role.EXEC_ADMIN) {
-			return ctx.reply('⛔️ فقط ادمین بات.');
+			return replyInContext(ctx, '⛔️ فقط ادمین بات.');
 		}
 
 		const { chatId, threadId } = await getErrorLogTarget(env.my_database);
 		if (chatId === null) {
-			return ctx.reply('⚠️ هنوز گپ لاگ تنظیم نشده. داخل گپ مورد نظر /seterrorlog را بزن.');
+			return replyInContext(ctx, '⚠️ هنوز گپ لاگ تنظیم نشده. داخل گپ مورد نظر /seterrorlog را بزن.');
 		}
 		const threadLine = threadId ? `\n🧵 موضوع: <code>${threadId}</code>` : '';
-		return ctx.reply(`📋 گپ لاگ فعلی: <code>${chatId}</code>${threadLine}`, {
+		return replyInContext(ctx, `📋 گپ لاگ فعلی: <code>${chatId}</code>${threadLine}`, {
 			parse_mode: 'HTML',
 		});
 	});
