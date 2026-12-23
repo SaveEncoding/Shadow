@@ -2,8 +2,18 @@ import { Api } from 'grammy';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:test';
 import { publicSourceChannelId } from '../src/core/schedule/publicFeed.js';
-import { appendItem, createQueuedPost, finalizePost, getPost, listReadyPosts, reschedulePost } from '../src/telegram/db/postQueue.js';
+import {
+	appendItem,
+	createQueuedPost,
+	finalizePost,
+	getPost,
+	listReadyPosts,
+	reschedulePost,
+	saveSourceRule,
+	setRuleEnabled,
+} from '../src/telegram/db/postQueue.js';
 import { publishOne } from '../src/telegram/publishQueue.js';
+import { readNativePublicMedia } from '../src/telegram/services/nativeReaderHttp.js';
 import { setWebImageMode } from '../src/telegram/db/settings.js';
 import { CHANNELS_TABLE, createScheduleTables, resetScheduleTables } from './helpers/scheduleSchema.js';
 
@@ -42,7 +52,7 @@ async function seed(items) {
 				fileId: asset.fileId ?? null,
 				text: index ? null : 'web caption',
 				entities: index ? null : CAPTION,
-				extra: { sourceUrl: asset.url },
+				extra: { sourceUrl: asset.url, telegramMessageId: asset.telegramMessageId },
 			},
 			NOW,
 		);
@@ -203,5 +213,159 @@ describe('web images without Telegram photo compression', () => {
 		expect(calls.map((c) => c.method)).toEqual(['sendDocument', 'sendMessage']);
 		expect(await listReadyPosts(env.my_database, NOW + 100_000, 10)).not.toContain(id);
 		expect(await reschedulePost(env.my_database, id, NOW + 600, NOW + 601)).toBe(false);
+	});
+});
+
+const NATIVE_ENV = {
+	MTPROTO_PUBLIC_SOURCES: '@source_chan',
+	MTPROTO_READER_URL: 'https://reader.example/v1/media',
+	MTPROTO_READER_TOKEN: 'b'.repeat(45),
+};
+
+async function nativeRule() {
+	await saveSourceRule(env.my_database, {
+		sourceChannelId: publicSourceChannelId('source_chan'),
+		sourceTitle: 'source',
+		sourceUsername: 'source_chan',
+		targetChannelId: TARGET,
+		delayMinutes: 0,
+		addedBy: ADMIN,
+		notifyChatId: ADMIN,
+		pollUsername: 'source_chan',
+		now: NOW,
+	});
+}
+
+function wire(ids, assets, { truncate = false, manifestIds = ids } = {}) {
+	const manifest = new TextEncoder().encode(
+		JSON.stringify({
+			username: 'source_chan',
+			ids: manifestIds,
+			assets: assets.map((a) => ({ id: a.id, length: a.bytes.length, extension: a.extension, width: a.width, height: a.height })),
+		}),
+	);
+	const prefix = new Uint8Array(4);
+	new DataView(prefix.buffer).setUint32(0, manifest.length);
+	const chunks = [prefix.slice(0, 2), prefix.slice(2), manifest.slice(0, 11), manifest.slice(11), ...assets.map((a) => a.bytes)];
+	if (truncate) chunks.pop();
+	return new Response(
+		new ReadableStream({
+			start(controller) {
+				for (const c of chunks) controller.enqueue(c);
+				controller.close();
+			},
+		}),
+		{ headers: { 'content-type': 'application/vnd.shadow.media.v1' } },
+	);
+}
+
+function nativeFetch(mock) {
+	return (config, request) => readNativePublicMedia(config, request, mock);
+}
+
+describe('authenticated Telegram media from the external reader', () => {
+	it('sends max-quality reader bytes as a document without rereading preview or leaking token to Telegram', async () => {
+		await nativeRule();
+		const id = await seed([{ kind: 'photo', url: PHOTO, telegramMessageId: 10674, fileId: 'compressed' }]);
+		const { api, calls } = mockTelegram();
+		const preview = vi.fn(async () => {
+			throw new Error('preview requested');
+		});
+		const reader = vi.fn(async (endpoint, init) => {
+			expect(endpoint.href).toBe(NATIVE_ENV.MTPROTO_READER_URL);
+			expect(init.redirect).toBe('error');
+			expect(init.headers.authorization).toBe(`Bearer ${NATIVE_ENV.MTPROTO_READER_TOKEN}`);
+			expect(JSON.parse(init.body)).toEqual({ username: 'source_chan', items: [{ id: 10674, kind: 'photo' }] });
+			return wire([10674], [{ id: 10674, bytes: PNG, extension: 'png', width: 2560, height: 1567 }]);
+		});
+		expect(
+			await publishOne(api, env.my_database, id, NOW + 1, { nativeEnv: NATIVE_ENV, nativeReader: nativeFetch(reader), fetchImpl: preview }),
+		).toEqual({ ok: true, status: 'published' });
+		const media = calls.find((c) => c.method === 'sendDocument');
+		expect(multipartFile(media, media.payload.get('document')).bytes).toEqual(PNG);
+		expect(calls.some((c) => c.method === 'sendPhoto')).toBe(false);
+		expect(JSON.stringify(calls)).not.toContain(NATIVE_ENV.MTPROTO_READER_TOKEN);
+		expect(preview).not.toHaveBeenCalled();
+	});
+
+	it('preserves ordered member IDs and the existing inline setting for a mixed album', async () => {
+		await nativeRule();
+		await setWebImageMode(env.my_database, 'inline');
+		const id = await seed([
+			{ kind: 'photo', url: PHOTO, telegramMessageId: 51 },
+			{ kind: 'video', url: VIDEO, telegramMessageId: 58 },
+		]);
+		const { api, calls } = mockTelegram();
+		const reader = vi.fn(async (_endpoint, init) => {
+			expect(JSON.parse(init.body).items).toEqual([
+				{ id: 51, kind: 'photo' },
+				{ id: 58, kind: 'video' },
+			]);
+			return wire(
+				[51, 58],
+				[
+					{ id: 51, bytes: PNG, extension: 'png' },
+					{ id: 58, bytes: MP4, extension: 'mp4' },
+				],
+			);
+		});
+		expect((await publishOne(api, env.my_database, id, NOW + 1, { nativeEnv: NATIVE_ENV, nativeReader: nativeFetch(reader) })).ok).toBe(
+			true,
+		);
+		const form = calls.find((c) => c.method === 'sendMediaGroup');
+		const group = JSON.parse(form.payload.get('media'));
+		expect(group.map((a) => a.type)).toEqual(['photo', 'video']);
+		expect(group.map((a) => multipartFile(form, a.media).bytes)).toEqual([PNG, MP4]);
+	});
+
+	it.each(['wrong-id', 'truncated', 'protected', 'missing-album-id', 'disabled-rule'])(
+		'does not publish with %s and never downgrades to preview',
+		async (kind) => {
+			await nativeRule();
+			const items = [{ kind: 'photo', url: PHOTO, telegramMessageId: 51 }];
+			if (kind === 'missing-album-id') items.push({ kind: 'video', url: VIDEO });
+			if (kind === 'disabled-rule') await setRuleEnabled(env.my_database, publicSourceChannelId('source_chan'), false, NOW);
+			const id = await seed(items);
+			const { api, calls } = mockTelegram();
+			const preview = vi.fn(async () => assetResponse(PHOTO));
+			const reader = vi.fn(async () =>
+				kind === 'protected'
+					? new Response(null, { status: 451 })
+					: wire([51], [{ id: 51, bytes: PNG, extension: 'png' }], {
+							truncate: kind === 'truncated',
+							manifestIds: kind === 'wrong-id' ? [52] : [51],
+						}),
+			);
+			expect(
+				(
+					await publishOne(api, env.my_database, id, NOW + 1, {
+						nativeEnv: NATIVE_ENV,
+						nativeReader: nativeFetch(reader),
+						fetchImpl: preview,
+					})
+				).status,
+			).toBe('failed');
+			expect(calls.some((c) => c.payload instanceof FormData)).toBe(false);
+			expect(preview).not.toHaveBeenCalled();
+			if (['missing-album-id', 'disabled-rule'].includes(kind)) expect(reader).not.toHaveBeenCalled();
+		},
+	);
+
+	it('keeps a flood-limited post scheduled past Retry-After without fetching the preview', async () => {
+		await nativeRule();
+		const id = await seed([{ kind: 'photo', url: PHOTO, telegramMessageId: 51 }]);
+		const { api, calls } = mockTelegram();
+		const peek = vi.fn();
+		const time = Math.floor(Date.now() / 1000);
+		const reader = async () => new Response(null, { status: 429, headers: { 'retry-after': '600' } });
+		expect(
+			(await publishOne(api, env.my_database, id, time, { nativeEnv: NATIVE_ENV, nativeReader: nativeFetch(reader), fetchImpl: peek }))
+				.status,
+		).toBe('retry-scheduled');
+		const post = await getPost(env.my_database, id);
+		expect(post.publishAt).toBeGreaterThanOrEqual(time + 600);
+		expect(post.status).toBe('scheduled');
+		expect(calls.some((c) => c.payload instanceof FormData)).toBe(false);
+		expect(peek).not.toHaveBeenCalled();
 	});
 });

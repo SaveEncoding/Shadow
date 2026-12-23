@@ -71,6 +71,8 @@ import {
 	updateItemContent,
 } from '../db/postQueue.js';
 import { notifyQueued, publishOne, type SchedulerApi } from '../publishQueue.js';
+import { executionCtxStorage } from '../bot.js';
+import { nativePublicUsername, type NativePublicEnv } from '../services/nativePublicMedia.js';
 import { feedPostLink } from '../pollSources.js';
 import { sectionKeyboard } from '../ui/buttonSections.js';
 import { renderScreen, toast, toastAlert } from '../ui/render.js';
@@ -130,7 +132,7 @@ async function canManage(db: D1Database, channelId: number, userId: number | und
  */
 export function postSchedulerFeature(
 	bot: Bot,
-	env: { my_database: D1Database; TELEGRAM_TOKEN?: string; X_BEARER_TOKEN?: string; X_RSS_TEMPLATE?: string },
+	env: { my_database: D1Database; TELEGRAM_TOKEN?: string; X_BEARER_TOKEN?: string; X_RSS_TEMPLATE?: string } & NativePublicEnv,
 ): void {
 	const db = env.my_database;
 
@@ -524,7 +526,18 @@ export function postSchedulerFeature(
 		if (!(await canManage(db, post.targetChannelId, ctx.from?.id))) return toastAlert(ctx, 'دسترسی ندارید.');
 
 		// همان مسیر کرون؛ پس هیچ مسیر دومی برای «ارسال به کانال» وجود ندارد
-		const result = await publishOne(schedulerApi(ctx), db, postId, nowSeconds());
+		const options = { nativeEnv: env };
+		const execution = executionCtxStorage.getStore();
+		if (execution && nativePublicUsername(env, post)) {
+			await toast(ctx, 'درخواست انتشار ثبت شد؛ نتیجه در پیام پیش‌نمایش می‌آید.');
+			execution.waitUntil(
+				publishOne(schedulerApi(ctx), db, postId, nowSeconds(), options).catch(() =>
+					console.warn('[publishQueue] manual publication failed'),
+				),
+			);
+			return;
+		}
+		const result = await publishOne(schedulerApi(ctx), db, postId, nowSeconds(), options);
 
 		if (result.status === 'published') {
 			await toast(ctx, '✅ منتشر شد.');

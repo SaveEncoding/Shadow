@@ -223,3 +223,11 @@ describe('fetchPublicFeed', () => {
 		expect(String(headers['User-Agent'])).toContain('Mozilla');
 	});
 });
+
+it('records exact message IDs only from the source channel links in an album', () => {
+	const feed = `<div data-post="source_chan/44"><div class="tgme_widget_message_grouped_wrap">
+	<a class="grouped_media_wrap tgme_widget_message_photo_wrap" href="https://t.me/source_chan/44?single" style="background-image:url('https://cdn.example/1')"></a>
+	<a class="grouped_media_wrap tgme_widget_message_photo_wrap" href="https://t.me/other_chan/45?single" style="background-image:url('https://cdn.example/2')"></a>
+	<a class="grouped_media_wrap tgme_widget_message_photo_wrap" href="https://t.me/source_chan/49?single" style="background-image:url('https://cdn.example/3')"></a></div></div>`;
+	expect(parsePublicFeed(feed, 'source_chan')[0].media.map((item) => item.telegramMessageId)).toEqual([44, undefined, 49]);
+});

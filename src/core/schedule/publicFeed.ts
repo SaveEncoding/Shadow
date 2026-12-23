@@ -19,6 +19,8 @@ import { htmlToTextAndEntities, type HtmlTextEntity } from '../text/htmlToEntiti
 export interface FeedMedia {
 	kind: 'photo' | 'video';
 	url: string;
+	/** Exact Telegram message ID advertised by a public album member link. */
+	telegramMessageId?: number;
 }
 
 export interface FeedPost {
@@ -88,7 +90,7 @@ function mediaSrc(tag: string, allowDataSrc: boolean): string | null {
 }
 
 /** در پیش‌نمایش وب هر آیتم آلبوم wrapper خودش را دارد؛ URL یکسان دو آیتم را یکی نمی‌کند. */
-function parseGroupedMedia(block: string): FeedMedia[] | null | 'incomplete' {
+function parseGroupedMedia(block: string, username: string): FeedMedia[] | null | 'incomplete' {
 	const wrap = [...block.matchAll(/<div\b[^>]*>/gi)].find((tag) => classTokens(tag[0]).includes('tgme_widget_message_grouped_wrap'));
 	if (!wrap) return null;
 	const inner = extractElementInner(block, wrap.index! + wrap[0].length);
@@ -100,13 +102,17 @@ function parseGroupedMedia(block: string): FeedMedia[] | null | 'incomplete' {
 		const classes = classTokens(member[0]);
 		const start = member.index! + member[0].length;
 		const body = extractElementInner(inner.slice(0, members[index + 1]?.index ?? inner.length), start, member[1]!.toLowerCase());
+		const href = /\shref\s*=\s*["']https:\/\/t\.me\/([A-Za-z0-9_]+)\/(\d+)\?single["']/i.exec(member[0]);
+		const id = href?.[1]?.toLowerCase() === username.toLowerCase() ? Number(href[2]) : 0;
+		const source = Number.isInteger(id) && id > 0 && id <= 0x7fffffff ? { telegramMessageId: id } : {};
+
 		if (classes.includes('tgme_widget_message_photo_wrap')) {
 			const innerPhoto = [...body.matchAll(/<(?:a|div|i)\b[^>]*>/gi)].find((tag) =>
 				classTokens(tag[0]).includes('tgme_widget_message_photo'),
 			);
 			const url = backgroundUrl(member[0]) ?? (innerPhoto ? backgroundUrl(innerPhoto[0]) : null);
 			if (!url) return 'incomplete';
-			media.push({ kind: 'photo', url });
+			media.push({ kind: 'photo', url, ...source });
 		} else if (classes.includes('tgme_widget_message_video_player')) {
 			const video = /<video\b[^>]*>/i.exec(body);
 			if (!video) return 'incomplete';
@@ -114,7 +120,7 @@ function parseGroupedMedia(block: string): FeedMedia[] | null | 'incomplete' {
 			const sources = [...videoBody.matchAll(/<source\b[^>]*>/gi)];
 			const url = mediaSrc(video[0], true) ?? sources.map((tag) => mediaSrc(tag[0], false)).find((src) => src !== null);
 			if (!url) return 'incomplete';
-			media.push({ kind: 'video', url });
+			media.push({ kind: 'video', url, ...source });
 		} else {
 			return 'incomplete';
 		}
@@ -149,13 +155,13 @@ export function parsePublicFeed(html: string, username?: string): FeedPost[] {
 		const blockEnd = i + 1 < starts.length ? starts[i + 1]!.index : source.length;
 		const block = source.slice(start.index, blockEnd);
 		seen.add(start.id);
-		posts.push(parsePostBlock(block, start.id));
+		posts.push(parsePostBlock(block, start.id, start.name));
 	}
 
 	return posts.sort((a, b) => a.messageId - b.messageId);
 }
 
-function parsePostBlock(block: string, messageId: number): FeedPost {
+function parsePostBlock(block: string, messageId: number, username: string): FeedPost {
 	// ── متن/کپشن ──
 	let text = '';
 	let entities: HtmlTextEntity[] = [];
@@ -170,7 +176,7 @@ function parsePostBlock(block: string, messageId: number): FeedPost {
 		break;
 	}
 
-	const grouped = parseGroupedMedia(block);
+	const grouped = parseGroupedMedia(block, username);
 	if (grouped === 'incomplete') {
 		return { messageId, text, entities, media: [], unsupported: 'پیش‌نمایش عمومی همهٔ آیتم‌های آلبوم را ندارد.', incompleteAlbum: true };
 	}

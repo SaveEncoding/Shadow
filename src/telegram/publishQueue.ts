@@ -62,6 +62,7 @@ import {
 } from './services/postPublisher.js';
 import { buildUploadPlan, describeDownloadFailures, type DownloadFailure } from './services/uploadFallback.js';
 import { hasWebImages, prepareWebImagePlan } from './services/webImagePublish.js';
+import { nativePublicUsername, prepareNativePublicPlan, type NativePublicEnv, type NativeReader } from './services/nativePublicMedia.js';
 import { failedNotificationText, postDetailKeyboard, publishedNotificationText, queuedNotificationText } from './ui/schedulerScreens.js';
 
 /** کلاینتی که برای انتشار و اعلان لازم است (تزریق‌پذیر برای تست) */
@@ -143,7 +144,7 @@ export async function publishOne(
 	db: D1Database,
 	postId: number,
 	now: number,
-	options: { fetchImpl?: typeof fetch } = {},
+	options: { fetchImpl?: typeof fetch; nativeEnv?: NativePublicEnv; nativeReader?: NativeReader } = {},
 ): Promise<{ ok: boolean; status: string }> {
 	const claimed = await claimForPublish(db, postId, now);
 	if (!claimed) return { ok: false, status: 'skipped' };
@@ -160,16 +161,22 @@ export async function publishOne(
 	// نتواند، کل پست با `failed to get HTTP URL content` شکست می‌خورد. درست پیش از
 	// ارسال یک بارِ دیگر `file_id` می‌گیریم تا این وابستگی از بین برود.
 	// Read at publish time so existing queued posts honor the latest setting.
-	const webMode = hasWebImages(post) ? await getWebImageMode(db) : null;
-	const spool = webMode ? { spooled: 0, error: null } : await ensureFileIds(api, db, post);
+	const nativeUsername = nativePublicUsername(options.nativeEnv, post);
+	const webMode =
+		hasWebImages(post) || (nativeUsername && post.items.some((item) => item.kind === 'photo')) ? await getWebImageMode(db) : null;
+	const native = nativeUsername
+		? await prepareNativePublicPlan(db, options.nativeEnv!, nativeUsername, post, webMode ?? 'inline', options.nativeReader)
+		: null;
+	const spool = webMode || native ? { spooled: 0, error: null } : await ensureFileIds(api, db, post);
 	if (spool.spooled > 0) {
 		console.log(`[publishQueue] got file_id for ${spool.spooled} item(s) of post ${postId} right before publishing`);
 	} else if (spool.error) {
 		console.warn(`[publishQueue] re-spool failed for post ${postId}, publishing with the URL:`, spool.error);
 	}
 
-	const prepared = webMode ? await prepareWebImagePlan(post, webMode, { fetchImpl: options.fetchImpl }) : null;
-	const plan = prepared?.kind === 'ready' ? prepared.plan : buildPublishPlan(post, post.targetChannelId);
+	const prepared = webMode && !native ? await prepareWebImagePlan(post, webMode, { fetchImpl: options.fetchImpl }) : null;
+	const plan =
+		native?.kind === 'ready' ? native.plan : prepared?.kind === 'ready' ? prepared.plan : buildPublishPlan(post, post.targetChannelId);
 
 	// محتوای غیرقابل‌ارسال (خالی/نوع پشتیبانی‌نشده) خطای دائمی است؛ تلاش مجدد
 	// فقط صف را کند می‌کند و نتیجه‌اش عوض نمی‌شود.
@@ -216,7 +223,9 @@ export async function publishOne(
 	};
 
 	let result: PublishResult;
-	if (prepared?.kind === 'download-failed') {
+	if (native?.kind === 'native-failed') {
+		result = { ok: false, messageId: null, error: native.reason, errorCode: native.retryAfter ? 429 : 400, note: null };
+	} else if (prepared?.kind === 'download-failed') {
 		const { failure } = prepared;
 		downloadFailures = [failure];
 		const transient =
@@ -229,15 +238,22 @@ export async function publishOne(
 			note: null,
 		};
 	} else {
-		result = await executePublishPlan(api, plan, webMode ? undefined : uploadFallback);
+		result = await executePublishPlan(api, plan, webMode || native ? undefined : uploadFallback);
 		// A byte upload can have succeeded even when its response was lost.
-		if (webMode && !result.ok && (result.errorCode === null || result.errorCode >= 500)) result.uncertain = true;
+		if ((webMode || native) && !result.ok && (result.errorCode === null || result.errorCode >= 500)) result.uncertain = true;
 	}
 
 	if (result.ok) {
 		await markPublished(db, postId, result.messageId, now);
 		const link = channelPostLink(channel?.username ?? null, result.messageId);
-		await upsertPreview(api, db, post, publishedNotificationText({ ...post, publishedAt: now }, title, link, result.note), null, now);
+		await upsertPreview(
+			api,
+			db,
+			post,
+			publishedNotificationText({ ...post, publishedAt: now }, title, link, native?.kind === 'ready' ? native.note : result.note),
+			null,
+			now,
+		);
 		return { ok: true, status: 'published' };
 	}
 
@@ -248,15 +264,22 @@ export async function publishOne(
 	const retryable = !result.uncertain && (result.errorCode === null || result.errorCode === 429 || (result.errorCode ?? 0) >= 500);
 	const canRetry = retryable && attempts < MAX_PUBLISH_ATTEMPTS;
 
-	await markFailed(
-		db,
-		postId,
-		result.uncertain ? UNCERTAIN_PUBLISH_ERROR : (result.error ?? 'خطای نامشخص'),
-		now,
-		canRetry ? now + retryDelaySeconds(attempts) : null,
-		attempts,
-	);
+	const retryAt = canRetry
+		? Math.max(now + retryDelaySeconds(attempts), native?.kind === 'native-failed' && native.retryAfter ? at + native.retryAfter : 0)
+		: null;
+	await markFailed(db, postId, result.uncertain ? UNCERTAIN_PUBLISH_ERROR : (result.error ?? 'خطای نامشخص'), now, retryAt, attempts);
 
+	if (retryAt !== null && native?.kind === 'native-failed' && post.attempts === 0) {
+		const next = { ...post, status: 'scheduled' as const, publishAt: retryAt };
+		await upsertPreview(
+			api,
+			db,
+			next,
+			`${queuedNotificationText(next, failureTitle, at)}\n\n${native.reason}`,
+			postDetailKeyboard(next, at),
+			at,
+		);
+	}
 	if (!canRetry) {
 		await upsertPreview(
 			api,
@@ -394,8 +417,8 @@ export async function publishDuePosts(
 		X_BEARER_TOKEN?: string;
 		X_RSS_TEMPLATE?: string;
 		X_SOURCES_ENABLED?: string;
-	},
-	options: { api?: SchedulerApi; now?: number; fetchImpl?: typeof fetch } = {},
+	} & NativePublicEnv,
+	options: { api?: SchedulerApi; now?: number; fetchImpl?: typeof fetch; nativeReader?: NativeReader } = {},
 ): Promise<{
 	finalized: number;
 	published: number;
@@ -490,7 +513,11 @@ export async function publishDuePosts(
 
 	for (const id of publishable) {
 		try {
-			const result = await publishOne(api, db, id, now, { fetchImpl: options.fetchImpl });
+			const result = await publishOne(api, db, id, now, {
+				fetchImpl: options.fetchImpl,
+				nativeEnv: env,
+				nativeReader: options.nativeReader,
+			});
 			if (result.status === 'published') published++;
 			if (result.status === 'failed') failed++;
 		} catch (err) {
