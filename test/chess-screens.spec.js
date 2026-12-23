@@ -40,7 +40,7 @@ describe('home screen', () => {
 		const activeGame = { game: { moves: ['e4', 'e5'] } };
 		const text = chessHomeText({ stats: null, activeGame });
 		expect(text).toContain('نیمه‌تمام');
-		expect(callbacks(chessHomeKeyboard({ activeGame }))).toContain('cg:resume');
+		expect(callbacks(chessHomeKeyboard({ hasActiveGame: true }))).toContain('cg:resume');
 	});
 
 	it('always offers four engine levels and a local mode', () => {
