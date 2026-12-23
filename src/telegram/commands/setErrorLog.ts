@@ -3,11 +3,12 @@ import { Role } from '../constants/roles.js';
 import type { Env } from '../../types.js';
 import { UserService } from '../services/userService.js';
 import { setErrorLogChatId, getErrorLogTarget } from '../db/settings.js';
+import { groupReplyOptions } from '../services/groupInteractions.js';
 import { escapeHtml } from '../services/telegramService.js';
 
 /**
  * /seterrorlog — bind the current group as the private error-log chat.
- * Must be run inside a group/supergroup by EXEC_ADMIN+.
+ * Must be run inside a private group by a group owner/admin who is also an EXEC_ADMIN+.
  *
  * /geterrorlog — show the currently configured log chat id (admins only).
  */
@@ -20,12 +21,26 @@ export function setErrorLogCommand(bot: Bot, env: Pick<Env, 'my_database' | 'FOU
 
 		const role = await userService.getEffectiveRole(fromId, env);
 		if (role < Role.EXEC_ADMIN) {
-			return ctx.reply('⛔️ فقط ادمین بات می‌تواند گپ لاگ خطا را تنظیم کند.');
+			return ctx.reply('⛔️ فقط ادمین بات می‌تواند گپ لاگ خطا را تنظیم کند.', groupReplyOptions(ctx));
 		}
 
 		const chat = ctx.chat;
 		if (!chat || (chat.type !== 'group' && chat.type !== 'supergroup')) {
 			return ctx.reply('ℹ️ این دستور را داخل همان گپ خصوصی/سوپرگروهی بزن که می‌خواهی خطاها آنجا فرستاده شوند.');
+		}
+
+		// Stored Shadow roles do not authorize turning an unrelated group's members into log recipients.
+		try {
+			const member = await ctx.api.getChatMember(chat.id, fromId);
+			if (member.status !== 'creator' && member.status !== 'administrator') {
+				return ctx.reply('⛔️ برای تنظیم گپ لاگ، باید مدیر همین گروه هم باشید.', groupReplyOptions(ctx));
+			}
+			const info = await ctx.api.getChat(chat.id);
+			if (info.type === 'supergroup' && (info.username || info.active_usernames?.length)) {
+				return ctx.reply('⛔️ برای ثبت لاگ خطا، از گروه غیرعمومی با اعضای مورد اعتماد استفاده کنید.', groupReplyOptions(ctx));
+			}
+		} catch {
+			return ctx.reply('⚠️ دسترسی مدیریت یا خصوصی بودن گروه تأیید نشد.', groupReplyOptions(ctx));
 		}
 
 		// اگر گپ به موضوعات (Topics) تقسیم شده و دستور داخل یکی از آن موضوعات
@@ -43,6 +58,7 @@ export function setErrorLogCommand(bot: Bot, env: Pick<Env, 'my_database' | 'FOU
 
 		await ctx.reply(`✅ گپ لاگ خطا ثبت شد.\n<code>${chat.id}</code>\n${chat.title ? escapeHtml(chat.title) : ''}${topicNote}`, {
 			parse_mode: 'HTML',
+			...groupReplyOptions(ctx),
 		});
 	});
 
