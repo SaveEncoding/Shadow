@@ -4,6 +4,7 @@ import { Env } from '../types.js';
 import { gateIdleKeyboardCallbacks, trackIdleKeyboards } from './services/idleKeyboards.js';
 import { gateGroupInteractions } from './services/groupInteractions.js';
 import { UserService } from './services/userService.js';
+import { isShadowNameCall } from './utils/shadowName.js';
 import { handleGrammyError } from './utils/Errorhandler.js';
 
 /** Per-request Cloudflare ExecutionContext (for waitUntil). */
@@ -69,7 +70,7 @@ export function isDirectUserInteraction(ctx: Context): boolean {
 	if (ctx.message) {
 		const isCommand = ctx.message.text?.startsWith('/');
 		const isReplyToBot = ctx.message.reply_to_message?.from?.id === ctx.me?.id;
-		if (isCommand || isReplyToBot) {
+		if (isCommand || isReplyToBot || isShadowNameCall(ctx)) {
 			return true;
 		}
 	}
