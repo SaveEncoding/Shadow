@@ -3,6 +3,7 @@ import { reportError } from './telegram/utils/Error.js';
 import { handleWebsiteUpdate } from './website/main-web.js';
 import { runScheduledCleanup } from './telegram/scheduled.js';
 import { refreshChannelAdmins } from './telegram/channelAdminSync.js';
+import { removeIdleKeyboards } from './telegram/services/idleKeyboards.js';
 import { publishDuePosts } from './telegram/publishQueue.js';
 import type { Env } from './types.js';
 
@@ -50,6 +51,15 @@ const worker: ExportedHandler<Env> = {
 			// به‌صورت تصادفی کاری را اجرا کند.
 			console.warn(`[cron] no handler registered for "${event.cron}"`);
 			return;
+		}
+
+		if (event.cron === PUBLISH_QUEUE_CRON) {
+			ctx.waitUntil(
+				removeIdleKeyboards(env).catch(async (err) => {
+					console.error('[cron] idle keyboard cleanup failed:', err);
+					await reportError(env, 'cron:idle-keyboards', err);
+				}),
+			);
 		}
 
 		ctx.waitUntil(

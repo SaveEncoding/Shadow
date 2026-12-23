@@ -3,6 +3,8 @@ export interface Env {
 	my_database: D1Database;
 	TELEGRAM_TOKEN: string;
 	TELEGRAM_WEBHOOK_SECRET: string;
+	/** Optional inactivity timeout for Telegram callback keyboards, in seconds (default 300). */
+	TELEGRAM_BUTTON_IDLE_SECONDS?: string;
 	/** Telegram user id of the founder (highest privilege, env fallback). */
 	FOUNDER_TELEGRAM_ID?: string;
 	/**

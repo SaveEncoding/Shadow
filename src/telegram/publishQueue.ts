@@ -45,6 +45,7 @@ import {
 	pruneSeen,
 	setPreviewMessage,
 } from './db/postQueue.js';
+import { trackIdleKeyboards, type IdleKeyboardEnv } from './services/idleKeyboards.js';
 import { prunePendingInputs } from './db/pendingInput.js';
 import { countQueries } from './db/queryCounter.js';
 import { ensureFileIds, itemSourceUrl } from './mediaSpool.js';
@@ -74,8 +75,10 @@ export interface SchedulerApi extends PublisherApi {
 	answerCallbackQuery(id: string, other?: Record<string, unknown>): Promise<unknown>;
 }
 
-export function createSchedulerApi(token: string): SchedulerApi {
-	return new Api(token) as unknown as SchedulerApi;
+export function createSchedulerApi(token: string, env: IdleKeyboardEnv): SchedulerApi {
+	const api = new Api(token);
+	trackIdleKeyboards(api, env);
+	return api as unknown as SchedulerApi;
 }
 
 /** لینک عمومی پست در کانال (اگر کانال یوزرنیم داشته باشد) */
@@ -413,11 +416,11 @@ export interface TickMetrics {
 export async function publishDuePosts(
 	env: {
 		TELEGRAM_TOKEN?: string;
-		my_database: D1Database;
 		X_BEARER_TOKEN?: string;
 		X_RSS_TEMPLATE?: string;
 		X_SOURCES_ENABLED?: string;
-	} & NativePublicEnv,
+	} & NativePublicEnv &
+		IdleKeyboardEnv,
 	options: { api?: SchedulerApi; now?: number; fetchImpl?: typeof fetch; nativeReader?: NativeReader } = {},
 ): Promise<{
 	finalized: number;
@@ -441,7 +444,7 @@ export async function publishDuePosts(
 	// (به‌روزرسانی cursor/failures و صف‌شدن پست تازه) از شمارش جا می‌ماندند؛
 	// یعنی `dbQueries` در تیک‌هایی که منبع داشتند کمتر از واقعیت بود.
 	const countedEnv = { my_database: db };
-	const api = options.api ?? createSchedulerApi(env.TELEGRAM_TOKEN ?? '');
+	const api = options.api ?? createSchedulerApi(env.TELEGRAM_TOKEN ?? '', { ...env, my_database: db });
 
 	// ── منابع عمومی (بدون عضویت بات) ──
 	// اول خوانده می‌شوند تا پست تازه‌شان اگر تأخیرش صفر باشد در همین تیک جا بیفتد.

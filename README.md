@@ -62,6 +62,12 @@ Shadow can use a [separate read-only Telegram media service](services/mtproto-re
 
 چیدمان برای همه مشترک است و روی منوهای جدید یا منوهایی که دوباره باز می‌شوند اعمال می‌شود. پیام‌های قبلی بازنویسی نمی‌شوند؛ پنهان کردن دکمه، قابلیت مربوط را غیرفعال نمی‌کند. دکمه‌های بازگشت و خانه و کنترل‌های مربوط به عملیات جاری (مثل تأیید و لغو یا حرکت مهره) ثابت می‌مانند. هر بخش تا ۸ میان‌بر نمایان و مجموعاً تا ۶۴ میان‌بر نمایان و پنهان نگه می‌دارد.
 
+### Idle buttons
+
+A menu or notification with action buttons stays active for five minutes after it appears or its last button press. A different message or unrelated chat activity does not renew it. Expired buttons no longer run actions; the minute cron removes the keyboard without deleting the message. Use `/start` to open a fresh menu. Drafts, scheduled posts, games, and typed-reply timeouts are unchanged. The bot can't see old keyboards until someone taps them, so messages sent before this change are not proactively updated.
+
+To change the timeout for newly shown or used keyboards, set the optional Worker variable `TELEGRAM_BUTTON_IDLE_SECONDS` (whole seconds, `1` through `86400`; default `300`). The minute cron normally removes buttons on the next tick after the deadline; delays or retries can leave already-inactive buttons visible longer. The bot creates the small D1 bookkeeping table on first use if it isn't present.
+
 ## Test
 
 ```bash
