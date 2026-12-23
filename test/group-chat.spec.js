@@ -191,6 +191,72 @@ it('opens a group-specific menu in the initiating topic and gates ownership befo
 	expect(t.sends().at(-1).message_thread_id).toBeUndefined();
 });
 
+it('opens the right owner-bound menu when a person sends only Shadow or شدو', async () => {
+	const t = await setup();
+	await t.message('/start@shadow_test_bot');
+	const commandMenu = t.sends().at(-1);
+	const call = await t.message('  ShAdOw\n');
+	const menu = t.sends().at(-1);
+	expect(menu.message_id).not.toBe(commandMenu.message_id);
+	expect(menu.text).toBe(commandMenu.text);
+	expect(buttons(menu)).toEqual(buttons(commandMenu));
+	expect(menu.message_thread_id).toBe(topic);
+	expect(menu.reply_parameters.message_id).toBe(call.message_id);
+	t.clear();
+	await t.tap('g:help', menu, bob);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
+	await t.tap('g:help', menu, alice);
+	expect(t.calls.at(-1).method).toBe('editMessageText');
+
+	t.clear();
+	await t.message('Shadow', { user: bob, thread: topic + 1, reply_to_message: menu });
+	expect(t.calls).toEqual([]);
+	const replyCall = await t.message('Shadow', { user: bob, reply_to_message: menu });
+	const bobMenu = t.sends().at(-1);
+	expect(bobMenu.reply_parameters.message_id).toBe(replyCall.message_id);
+	t.clear();
+	await t.tap('g:help', bobMenu, alice);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
+	await t.tap('g:help', bobMenu, bob);
+	expect(t.calls.at(-1).method).toBe('editMessageText');
+
+	await t.message(' شدو ', { chat: basicGroup, user: founder });
+	const managerMenu = t.sends().at(-1);
+	expect(managerMenu.chat).toEqual(basicGroup);
+	expect(buttons(managerMenu)).toContain('m:l');
+	expect(managerMenu.message_thread_id).toBeUndefined();
+
+	await t.message('/start', { chat: dm });
+	const privateStart = t.sends().at(-1);
+	await t.message('شدو', { chat: dm });
+	const privateMenu = t.sends().at(-1);
+	expect(privateMenu.message_id).not.toBe(privateStart.message_id);
+	expect(privateMenu.text).toBe(privateStart.text);
+	expect(buttons(privateMenu)).toEqual(buttons(privateStart));
+});
+
+it('does not call Shadow for partial matches, captions, forwards or non-user messages', async () => {
+	const t = await setup();
+	await t.message('unrelated private text', { chat: dm });
+	t.clear();
+	for (const chat of [group, dm]) {
+		for (const text of ['Shadow!', 'Hi Shadow', 'شدو سلام', 'shadowbot', '@Shadow', 'Shadow شدو', '\n  ']) await t.message(text, { chat });
+		await t.message('Shadow', {
+			chat,
+			forward_origin: { type: 'hidden_user', date: now / 1000, sender_user_name: 'someone else' },
+		});
+		await t.message('', {
+			chat,
+			text: undefined,
+			caption: 'شدو',
+			photo: [{ file_id: 'test', file_unique_id: 'test', height: 50, width: 100 }],
+		});
+		await t.message('Shadow', { chat, user: shadow });
+	}
+	await t.message('Shadow', { sender_chat: group });
+	expect(t.calls).toEqual([]);
+});
+
 it('limits public text prompts to their addressed user and topic, consumes them once, and ignores unrelated group messages', async () => {
 	const t = await setup();
 	const start = await t.message('/start');
@@ -214,7 +280,7 @@ it('limits public text prompts to their addressed user and topic, consumes them 
 		forward_origin: { type: 'hidden_user', date: now / 1000, sender_user_name: 'unrelated' },
 	});
 	expect(t.calls).toEqual([]);
-	const input = await t.message('repeat <this> in our group', { reply_to_message: prompt });
+	const input = await t.message('Shadow', { reply_to_message: prompt });
 	expect(t.calls).toEqual([
 		{
 			method: 'sendMessage',
@@ -223,7 +289,7 @@ it('limits public text prompts to their addressed user and topic, consumes them 
 				message_thread_id: topic,
 				reply_parameters: { message_id: input.message_id, allow_sending_without_reply: true },
 				link_preview_options: { is_disabled: true },
-				text: 'repeat <this> in our group',
+				text: 'Shadow',
 			},
 		},
 	]);
@@ -420,7 +486,7 @@ it('hides disabled echo and chess in both group types and stops stale buttons, a
 	await t.message('do not repeat this', { reply_to_message: prompt });
 	expect(t.calls).toEqual([]);
 	for (const chat of [group, basicGroup, otherGroup]) {
-		await t.message('/start', { chat });
+		await t.message('Shadow', { chat });
 		expect(buttons(t.sends().at(-1))).toEqual(['g:help']);
 		await t.message('/help', { chat });
 		expect(t.sends().at(-1).text).not.toMatch(/\/(echo|chess)/);
@@ -457,7 +523,7 @@ it('keeps a private-chat link when all group features are off and does not broad
 	const empty = t.stored(group.id, oldHelp.message_id);
 	expect(buttons(empty)).toEqual([]);
 	expect(empty.text).toContain('https://t.me/shadow_test_bot');
-	await t.message('/start');
+	await t.message('شدو');
 	expect(t.sends().at(-1).reply_markup).toBeUndefined();
 	expect(t.sends().at(-1).text).toContain('https://t.me/shadow_test_bot');
 	await t.message('/post not-for-the-group');
@@ -477,6 +543,7 @@ it('does not treat a failed visibility read as default-on or change private ches
 	await t.message('/echo do not echo on error');
 	await t.message('/chess');
 	await t.message('do not repeat a pending reply on error', { reply_to_message: prompt });
+	await t.message('Shadow');
 	await t.tap('g:echo', menu);
 	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
 	await t.message('/chess', { chat: dm });
@@ -517,11 +584,14 @@ it('registers and configures a channel using owner-bound group prompts without c
 	await t.message('wrong user suffix', { user: alice, reply_to_message: suffix });
 	await t.message('wrong topic suffix', { ...act, thread: topic + 1, reply_to_message: suffix });
 	expect(t.calls).toEqual([]);
-	await t.message('new footer', { ...act, reply_to_message: suffix });
-	expect(await state()).toEqual({ registered_by: founder.id, official_suffix: 'new footer' });
+	await t.message('Shadow', { ...act, reply_to_message: suffix });
+	expect(await state()).toEqual({ registered_by: founder.id, official_suffix: 'Shadow' });
 	await t.message('not reusable', { ...act, reply_to_message: suffix });
-	expect((await state()).official_suffix).toBe('new footer');
+	expect((await state()).official_suffix).toBe('Shadow');
 	expect((await getPendingInput(db, founder.id, now / 1000)).type).toBe('skip');
+	await t.message('شدو', { ...act, chat: founderDm });
+	expect(t.sends().at(-1).text).toContain('مارکر رد ذخیره شد');
+	expect(await getPendingInput(db, founder.id, now / 1000)).toBeNull();
 	await tap('m:h');
 	await tap('m:a');
 	const typedPrompt = t.sends().at(-1);
