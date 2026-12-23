@@ -211,7 +211,11 @@ export function postSchedulerFeature(
 	bot.command('post', openHub);
 	bot.callbackQuery('ps:h', openHub);
 	bot.callbackQuery('ps:help', async (ctx) => {
-		await renderScreen(ctx, helpText(isXSourcesEnabled(env)), sectionKeyboard('schedhelp').text('🔙 بازگشت', 'ps:h').text('🏠 منو', 'm:h'));
+		await renderScreen(
+			ctx,
+			helpText(isXSourcesEnabled(env)),
+			sectionKeyboard('schedhelp').text('🔙 بازگشت', 'ps:h').danger().text('🏠 منو', 'm:h').danger(),
+		);
 	});
 
 	/** صفحه‌ی یک کانال مقصد */
@@ -1035,8 +1039,10 @@ export function postSchedulerFeature(
 					if (source.username && isValidChannelUsername(source.username)) {
 						const kb = new InlineKeyboard()
 							.text('🌐 افزودن بدون عضویت', `ps:usepub:${session.targetChannelId}:${source.username}`)
+							.success()
 							.row()
-							.text('🔙 بازگشت', `ps:c:${session.targetChannelId}`);
+							.text('🔙 بازگشت', `ps:c:${session.targetChannelId}`)
+							.danger();
 						return replyInContext(
 							ctx,
 							`بات در کانال «${source.title}» ادمین نیست.\n\n` +

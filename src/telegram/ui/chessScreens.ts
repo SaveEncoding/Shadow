@@ -13,6 +13,7 @@ import {
 	EMPTY_CELL,
 	ENGINE_LEVELS,
 	MOVE_TARGET_CELL,
+	legalMoves,
 	pieceSymbol,
 	renderBoardLines,
 	squareName,
@@ -163,6 +164,7 @@ export function boardKeyboard({
 }): InlineKeyboard {
 	const kb = new InlineKeyboard();
 	const targetMap = new Map(targets.map((move) => [move.to, move]));
+	const selectableSquares = new Set(legalMoves(position).map((move) => move.from));
 
 	for (let rank = 7; rank >= 0; rank--) {
 		for (let file = 0; file < 8; file++) {
@@ -172,18 +174,18 @@ export function boardKeyboard({
 
 			if (target && selected !== null) {
 				const isCapture = target.captured !== 0 || target.ep === true;
-				kb.text(isCapture ? CAPTURE_TARGET_CELL : MOVE_TARGET_CELL, `cg:m:${selected}-${square}`);
+				kb.text(isCapture ? CAPTURE_TARGET_CELL : MOVE_TARGET_CELL, `cg:m:${selected}-${square}`).success();
 			} else if (square === selected) {
-				kb.text('◉', `cg:x`);
+				kb.text('◉', `cg:x`).danger();
 			} else {
-				kb.text(pieceSymbol(piece) ?? EMPTY_CELL, `cg:s:${square}`);
+				kb.text(pieceSymbol(piece) ?? EMPTY_CELL, `cg:s:${square}`).style(selectableSquares.has(square) ? 'success' : 'primary');
 			}
 			if (file === 7 && rank > 0) kb.row();
 		}
 	}
 
-	kb.row().text('↩️ بازگشت', 'cg:u').text('🏳 استعفا', 'cg:r').text('📄 PGN', 'cg:p');
-	kb.row().text('♟ بازی جدید', 'cg:n').text('🏠 منو', 'm:h');
+	kb.row().text('↩️ بازگشت', 'cg:u').danger().text('🏳 استعفا', 'cg:r').danger().text('📄 PGN', 'cg:p').primary();
+	kb.row().text('♟ بازی جدید', 'cg:n').success().text('🏠 منو', 'm:h').danger();
 	return kb;
 }
 
@@ -191,9 +193,13 @@ export function boardKeyboard({
 export function promotionKeyboard(from: number, to: number): InlineKeyboard {
 	return new InlineKeyboard()
 		.text('♕ وزیر', `cg:pr:${from}-${to}-5`)
+		.success()
 		.text('♖ رخ', `cg:pr:${from}-${to}-4`)
+		.success()
 		.text('♗ فیل', `cg:pr:${from}-${to}-3`)
-		.text('♘ اسب', `cg:pr:${from}-${to}-2`);
+		.success()
+		.text('♘ اسب', `cg:pr:${from}-${to}-2`)
+		.success();
 }
 
 /** صفحه‌ی خانه‌ی شطرنج */
@@ -233,17 +239,22 @@ export function chessHomeKeyboard({
 	groupStats = false,
 }: { hasActiveGame?: boolean; group?: boolean; groupStats?: boolean } = {}): InlineKeyboard {
 	const kb = sectionKeyboard('chess');
-	if (hasActiveGame) kb.text('▶️ ادامه‌ی بازی', 'cg:resume').row();
+	if (hasActiveGame) kb.text('▶️ ادامه‌ی بازی', 'cg:resume').success().row();
 	kb.text(`${LEVEL_ICONS[1]} ${ENGINE_LEVELS[1]!.label}`, 'cg:l:1')
+		.success()
 		.text(`${LEVEL_ICONS[2]} ${ENGINE_LEVELS[2]!.label}`, 'cg:l:2')
+		.success()
 		.row()
 		.text(`${LEVEL_ICONS[3]} ${ENGINE_LEVELS[3]!.label}`, 'cg:l:3')
+		.success()
 		.text(`${LEVEL_ICONS[4]} ${ENGINE_LEVELS[4]!.label}`, 'cg:l:4')
+		.success()
 		.row()
 		.text(group ? '👥 کنترل هر دو رنگ' : '👥 دو نفره', 'cg:l:0')
+		.success()
 		.row();
-	if (!group || groupStats) kb.text('📊 آمار', 'cg:stats');
-	return kb.text('🏠 منو', 'm:h');
+	if (!group || groupStats) kb.text('📊 آمار', 'cg:stats').primary();
+	return kb.text('🏠 منو', 'm:h').danger();
 }
 
 /** صفحه‌ی آمار */

@@ -9,7 +9,8 @@ import { buttonManagerFeature } from '../src/telegram/features/buttonManager.js'
 import { menuFeature } from '../src/telegram/features/menu.js';
 import { adminPanelFeature } from '../src/telegram/features/adminPanel.js';
 import { channelScheduleKeyboard } from '../src/telegram/ui/schedulerScreens.js';
-import { BUTTON_SECTIONS } from '../src/telegram/ui/buttonSections.js';
+import { BUTTON_SECTIONS, sectionButtons } from '../src/telegram/ui/buttonSections.js';
+import { layoutTemplate } from '../src/telegram/ui/buttonLayoutPreview.js';
 import { renderScreen } from '../src/telegram/ui/render.js';
 import { createScheduleTables } from './helpers/scheduleSchema.js';
 
@@ -295,13 +296,14 @@ it('keeps legacy layouts private and lets a private editor color either layout i
 	await ui.tap('bm:y:p:home:1:chess:orange');
 	await ui.tap('bm:x:home:1:chess'); // pre-split callbacks cannot change either scope
 	expect((await getButtonLayout(db, 'p', 'home')).layout.revision).toBe(1);
-	await ui.tap('bm:y:p:home:1:chess:success');
+	await ui.tap('bm:y:p:home:1:chess:danger');
 	await ui.send('/start', normal);
-	expect(ui.find('cg:h')).toMatchObject({ text: 'شطرنج خصوصی', style: 'success' });
+	expect(ui.find('cg:h')).toMatchObject({ text: 'شطرنج خصوصی', style: 'danger' });
 	await ui.tap('bm:y:p:home:2:chess:default');
 	await ui.send('/start', normal);
 	expect(ui.find('cg:h').text).toBe('شطرنج خصوصی');
-	expect(ui.find('cg:h')).not.toHaveProperty('style');
+	expect(ui.find('cg:h').style).toBe('success');
+	expect((await getButtonLayout(db, 'p', 'home')).layout.builtIn.chess.style).toBeUndefined();
 	expect((await getButtonLayout(db, 'g', 'home')).layout.builtIn.chess.style).toBe('primary');
 });
 
@@ -312,10 +314,43 @@ it('styles custom shortcuts without changing their destinations or the controls 
 	await ui.tap('bm:y:p:settings:1:a1:danger');
 	await ui.tap('m:se', normal);
 	expect(ui.find('ps:h')).toEqual({ text: 'تقویم', callback_data: 'ps:h', style: 'danger' });
-	expect(ui.find('m:h')).not.toHaveProperty('style');
+	expect(ui.find('m:h').style).toBe('danger');
 	await ui.tap('bm:y:p:settings:2:a1:default');
 	await ui.tap('m:se', normal);
-	expect(ui.find('ps:h')).toEqual({ text: 'تقویم', callback_data: 'ps:h' });
+	expect(ui.find('ps:h')).toEqual({ text: 'تقویم', callback_data: 'ps:h', style: 'success' });
+});
+
+it.each(['p', 'g'])('assigns all %s section template buttons a style and can preview every editable default', (scope) => {
+	for (const section of Object.keys(BUTTON_SECTIONS)) {
+		const buttons = layoutTemplate(scope, section).inline_keyboard.flat();
+		for (const button of buttons) expect(['primary', 'success', 'danger'], `${section}/${button.text}`).toContain(button.style);
+		for (const item of sectionButtons(section, scope)) {
+			const controls = buttons.filter((b) =>
+				typeof item.callback === 'string' ? b.callback_data === item.callback : item.callback.test(b.callback_data),
+			);
+			expect(controls, `${section}/${item.id}`).toHaveLength(1);
+		}
+	}
+});
+
+it('shows the automatic color in the editor and does not write overrides for untouched layouts', async () => {
+	const ui = setup();
+	await ui.send('/start', normal);
+	expect(ui.find('m:hp').style).toBe('primary');
+	expect(ui.find('m:a').style).toBe('success');
+	await ui.send('/buttons');
+	await ui.press('bm:g');
+	expect(ui.find('bm:v:g:help').style).toBe('primary');
+	expect(ui.find('bm:v:g:add').style).toBe('success');
+	expect(ui.find('bm:e').style).toBe('danger');
+	await ui.press('bm:s:g:home');
+	expect(ui.find('bm:b:g:home:add').style).toBe('success');
+	await ui.press('bm:b:g:home:add');
+	expect(ui.latest().payload.text).toContain('رنگ خودکار (سبز)');
+	await ui.press('bm:c:g:home:0:add');
+	expect(ui.find('bm:y:g:home:0:add:default')).toMatchObject({ text: '✓ رنگ خودکار (سبز)', style: 'success' });
+	expect((await getButtonLayout(db, 'p', 'home')).layout.revision).toBe(0);
+	expect((await getButtonLayout(db, 'g', 'home')).layout.revision).toBe(0);
 });
 
 it('binds a typed label to the chosen layout, not to the chat where it was entered', async () => {
@@ -359,6 +394,7 @@ it('uses the selected layout when previewing, keeps hidden navigation reachable,
 	await ui.press('bm:g');
 	expect(ui.find('bm:v:g:settings')).toMatchObject({ text: 'تنظیمات گروه', style: 'primary' });
 	expect(ui.find('bm:v:g:schedule').text).toContain('مسیر پنهان');
+	expect(ui.find('bm:v:g:schedule').style).toBe('success');
 	await ui.press('bm:v:g:schedule');
 	expect(ui.find('bm:v:g:schedchan').text).toContain('کانال نمونه');
 	await ui.press('bm:v:g:schedchan');

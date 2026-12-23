@@ -3,6 +3,7 @@ import {
 	homeText,
 	homeKeyboard,
 	channelsListText,
+	channelDetailKeyboard,
 	channelDetailText,
 	soonText,
 	adminHubKeyboard,
@@ -23,6 +24,12 @@ describe('menu screens', () => {
 		expect(normal).not.toContain('m:ad');
 		expect(admin).toContain('m:ad');
 		expect(homeText(Role.FOUNDER)).toContain('منوی اصلی');
+	});
+
+	it('colors a shared callback by what it does on that screen', () => {
+		const listLink = (keyboard) => keyboard.inline_keyboard.flat().find((b) => b.callback_data === 'm:l');
+		expect(listLink(homeKeyboard()).style).toBe('primary'); // View my channels.
+		expect(listLink(channelDetailKeyboard(-1001)).style).toBe('danger'); // Back to that list.
 	});
 
 	it('channels list empty state is friendly', () => {
