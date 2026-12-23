@@ -95,48 +95,54 @@ describe('section button manager', () => {
 	it('admits founder and developer, keeps recovery separate from layouts, and denies lower roles or group mutations', async () => {
 		const ui = setup();
 		await ui.send('/buttons', founder);
-		expect(ui.find('bm:s:home')).toBeDefined();
+		expect(ui.find('bm:g')).toBeDefined();
+		await ui.press('bm:p', founder);
+		expect(ui.find('bm:s:p:home')).toBeDefined();
 		await ui.tap('m:ad');
 		expect(ui.find('bm')).toBeDefined();
 		await ui.press('bm');
-		expect(ui.find('bm:s:settings')).toBeDefined();
+		await ui.press('bm:p');
+		expect(ui.find('bm:s:p:settings')).toBeDefined();
 		await ui.send('/buttons', admin);
 		expect(ui.latest().payload.text).toContain('دسترسی کافی ندارید');
-		await ui.tap('bm:x:home:0:help', normal);
-		await ui.tap('bm:x:home:0:help', developer, 'group');
+		await ui.tap('bm:x:p:home:0:help', normal);
+		await ui.tap('bm:x:p:home:0:help', developer, 'group');
 		expect(ui.calls.findLast(({ method }) => method === 'answerCallbackQuery').payload.text).toContain('گفت‌وگوی خصوصی');
-		expect((await getButtonLayout(db, 'home')).layout.revision).toBe(0);
-		await ui.tap('bm:x:home:0:admin', founder);
+		expect((await getButtonLayout(db, 'p', 'home')).layout.revision).toBe(0);
+		await ui.tap('bm:x:p:home:0:admin', founder);
 		await ui.send('/start', founder);
 		expect(ui.find('m:ad')).toBeUndefined();
 		await ui.send('/buttons', founder);
-		expect(ui.find('bm:s:home')).toBeDefined();
+		expect(ui.find('bm:g')).toBeDefined();
+		await ui.press('bm:p', founder);
+		expect(ui.find('bm:s:p:home')).toBeDefined();
 	});
 
 	it('renames, hides and restores a built-in in its original position, without affecting other menus or access', async () => {
 		const ui = setup();
 		await ui.send('/buttons');
-		await ui.press('bm:s:home');
-		await ui.press('bm:b:home:help');
-		await ui.press('bm:n:home:0:help');
+		await ui.press('bm:p');
+		await ui.press('bm:s:p:home');
+		await ui.press('bm:b:p:home:help');
+		await ui.press('bm:n:p:home:0:help');
 		const prompt = ui.latest();
 		expect(prompt.payload.reply_markup.force_reply).toBe(true);
 		await ui.send('<راهنمای تازه>', developer, prompt.result);
 		await ui.send('/start', normal);
 		const originalOrder = ui.buttons().map((button) => button.callback_data);
 		expect(ui.find('m:hp').text).toBe('<راهنمای تازه>');
-		await ui.tap('bm:b:home:help');
+		await ui.tap('bm:b:p:home:help');
 		expect(ui.latest().payload.text).toContain('&lt;راهنمای تازه&gt;');
-		await ui.press('bm:x:home:1:help');
+		await ui.press('bm:x:p:home:1:help');
 		await ui.send('/start', normal);
 		expect(ui.find('m:hp')).toBeUndefined();
 		await ui.tap('m:hp', normal); // legacy callback still opens the original authorized section
 		expect(ui.find('m:soon:faq')).toBeDefined();
 		expect(ui.find('m:h')).toBeDefined();
-		await ui.tap('bm:h:home');
-		expect(ui.find('bm:b:home:help').text).toBe('<راهنمای تازه>');
-		await ui.press('bm:b:home:help');
-		await ui.press('bm:r:home:2:help');
+		await ui.tap('bm:h:p:home');
+		expect(ui.find('bm:b:p:home:help').text).toBe('<راهنمای تازه>');
+		await ui.press('bm:b:p:home:help');
+		await ui.press('bm:r:p:home:2:help');
 		await ui.tap('m:h', normal);
 		expect(ui.find('m:hp').text).toBe('<راهنمای تازه>');
 		expect(ui.buttons().map((button) => button.callback_data)).toEqual(originalOrder);
@@ -144,49 +150,50 @@ describe('section button manager', () => {
 
 	it('adds, retargets, hides, and restores a shortcut while respecting destination role requirements', async () => {
 		const ui = setup();
-		await ui.tap('bm:s:settings');
-		await ui.press('bm:d:settings:0:new');
-		await ui.press('bm:t:settings:0:new:schedule');
+		await ui.tap('bm:s:p:settings');
+		await ui.press('bm:d:p:settings:0:new');
+		await ui.press('bm:t:p:settings:0:new:schedule');
 		await ui.send('تقویم انتشار', developer, ui.latest().result);
 		await ui.tap('m:se', normal);
 		expect(ui.find('ps:h').text).toBe('تقویم انتشار');
-		await ui.tap('bm:b:settings:a1');
-		await ui.press('bm:d:settings:1:a1');
-		await ui.press('bm:t:settings:1:a1:roles');
+		await ui.tap('bm:b:p:settings:a1');
+		await ui.press('bm:d:p:settings:1:a1');
+		await ui.press('bm:t:p:settings:1:a1:roles');
 		await ui.tap('m:se', developer);
 		expect(ui.find('admin:roles')).toBeUndefined();
 		await ui.tap('admin:roles', developer);
 		expect(ui.latest().payload.text).toContain('دسترسی کافی ندارید');
 		await ui.tap('m:se', founder);
 		expect(ui.find('admin:roles').text).toBe('تقویم انتشار');
-		await ui.tap('bm:b:settings:a1');
-		await ui.press('bm:x:settings:2:a1');
+		await ui.tap('bm:b:p:settings:a1');
+		await ui.press('bm:x:p:settings:2:a1');
 		await ui.tap('m:se', founder);
 		expect(ui.find('admin:roles')).toBeUndefined();
-		await ui.tap('bm:h:settings');
-		await ui.press('bm:b:settings:a1');
-		await ui.press('bm:r:settings:3:a1');
+		await ui.tap('bm:h:p:settings');
+		await ui.press('bm:b:p:settings:a1');
+		await ui.press('bm:r:p:settings:3:a1');
 		await ui.tap('m:se', founder);
 		expect(ui.find('admin:roles').text).toBe('تقویم انتشار');
 	});
 
 	it('rejects stale, unrelated, expired or deauthorized prompt replies and rejects multiline labels', async () => {
 		const ui = setup();
-		await ui.tap('bm:n:home:0:help');
+		await ui.tap('bm:n:p:home:0:help');
 		const prompt = ui.latest().result;
 		await ui.send('not a reply');
 		await ui.send('line 1\nline 2', developer, prompt);
 		expect(ui.latest().payload.text).toContain('۴۰ نویسه');
-		await ui.tap('bm:x:home:0:stats', founder);
+		await ui.tap('bm:x:p:home:0:stats', founder);
 		await ui.send('stale edit', developer, prompt);
 		expect(ui.latest().payload.text).toContain('تغییر ذخیره نشد');
-		await ui.tap('bm:n:home:1:help');
+		await ui.tap('bm:n:p:home:1:help');
 		const expired = ui.latest().result;
 		await setSetting(
 			db,
 			`button_layout_prompt_v1:${developer}`,
 			JSON.stringify({
 				messageId: expired.message_id,
+				scope: 'p',
 				expiresAt: Date.now() - 1,
 				section: 'home',
 				revision: 1,
@@ -195,64 +202,68 @@ describe('section button manager', () => {
 		);
 		await ui.send('expired', developer, expired);
 		expect(ui.latest().payload.text).toContain('منقضی');
-		await ui.tap('bm:n:home:1:help');
+		await ui.tap('bm:n:p:home:1:help');
 		const active = ui.latest().result;
 		await db.prepare('UPDATE users SET role = ? WHERE id = ?').bind(Role.EXEC_ADMIN, developer).run();
 		await ui.send('no power', developer, active);
 		expect(ui.latest().payload.text).toContain('دسترسی کافی ندارید');
-		expect((await getButtonLayout(db, 'home')).layout).toEqual({ revision: 1, builtIn: { stats: { hidden: true } }, custom: [] });
+		expect((await getButtonLayout(db, 'p', 'home')).layout).toEqual({ revision: 1, builtIn: { stats: { hidden: true } }, custom: [] });
 	});
 
 	it('does not switch on disabled contextual controls and keeps live values and fixed navigation', async () => {
 		const ui = setup();
-		await editButtonLayout(db, 'schedchan', 0, { type: 'rename', id: 'x', label: 'توییتر' });
-		await editButtonLayout(db, 'schedchan', 1, { type: 'rename', id: 'queue', label: 'در انتظار' });
-		await editButtonLayout(db, 'schedchan', 2, { type: 'visibility', id: 'manual', hidden: true });
+		await editButtonLayout(db, 'p', 'schedchan', 0, { type: 'rename', id: 'x', label: 'توییتر' });
+		await editButtonLayout(db, 'p', 'schedchan', 1, { type: 'rename', id: 'queue', label: 'در انتظار' });
+		await editButtonLayout(db, 'p', 'schedchan', 2, { type: 'visibility', id: 'manual', hidden: true });
 		await ui.tap('test:channel-schedule');
 		expect(ui.find('ps:xsrc:-1005')).toBeUndefined();
 		expect(ui.find('ps:man:-1005')).toBeUndefined();
 		expect(ui.find('ps:q:-1005').text).toBe('در انتظار (۱۲)');
 		expect(ui.find('m:h')).toBeDefined();
-		expect(await editButtonLayout(db, 'schedchan', 3, { type: 'visibility', id: 'home', hidden: true })).toBe('invalid');
+		expect(await editButtonLayout(db, 'p', 'schedchan', 3, { type: 'visibility', id: 'home', hidden: true })).toBe('invalid');
 	});
 
 	it('rejects unsupported targets and enforces one write when two editors submit the same revision', async () => {
 		const ui = setup();
-		await ui.tap('bm:t:home:0:new:unregistered');
+		await ui.tap('bm:t:p:home:0:new:unregistered');
 		expect(ui.calls.at(-1).payload.text).toContain('مقصد نامعتبر');
 		const results = await Promise.all([
-			editButtonLayout(db, 'home', 0, { type: 'rename', id: 'help', label: 'اول' }),
-			editButtonLayout(db, 'home', 0, { type: 'rename', id: 'stats', label: 'دوم' }),
+			editButtonLayout(db, 'p', 'home', 0, { type: 'rename', id: 'help', label: 'اول' }),
+			editButtonLayout(db, 'p', 'home', 0, { type: 'rename', id: 'stats', label: 'دوم' }),
 		]);
 		expect([...results].sort()).toEqual(['saved', 'stale']);
-		const { layout } = await getButtonLayout(db, 'home');
+		const { layout } = await getButtonLayout(db, 'p', 'home');
 		expect(layout.revision).toBe(1);
 		expect(Object.keys(layout.builtIn)).toHaveLength(1);
 		const updated = await Promise.all([
-			editButtonLayout(db, 'home', 1, { type: 'rename', id: 'chess', label: 'بازی' }),
-			editButtonLayout(db, 'home', 1, { type: 'rename', id: 'settings', label: 'تنظیم' }),
+			editButtonLayout(db, 'p', 'home', 1, { type: 'rename', id: 'chess', label: 'بازی' }),
+			editButtonLayout(db, 'p', 'home', 1, { type: 'rename', id: 'settings', label: 'تنظیم' }),
 		]);
 		expect([...updated].sort()).toEqual(['saved', 'stale']);
-		expect(Object.keys((await getButtonLayout(db, 'home')).layout.builtIn)).toHaveLength(2);
+		expect(Object.keys((await getButtonLayout(db, 'p', 'home')).layout.builtIn)).toHaveLength(2);
 	});
 
 	it('keeps hidden shortcuts when the visible limit is reached and pages through the hidden list', async () => {
 		const ui = setup();
 		let revision = 0;
 		for (let i = 0; i < 9; i++) {
-			expect(await editButtonLayout(db, 'support', revision++, { type: 'add', label: `میان‌بر ${i}`, destination: 'home' })).toBe('saved');
+			expect(await editButtonLayout(db, 'p', 'support', revision++, { type: 'add', label: `میان‌بر ${i}`, destination: 'home' })).toBe(
+				'saved',
+			);
 			const id = `a${revision}`;
-			expect(await editButtonLayout(db, 'support', revision++, { type: 'visibility', id, hidden: true })).toBe('saved');
+			expect(await editButtonLayout(db, 'p', 'support', revision++, { type: 'visibility', id, hidden: true })).toBe('saved');
 		}
-		await ui.tap('bm:h:support');
-		expect(ui.find('bm:b:support:a17')).toBeUndefined();
-		await ui.press('bm:h:support:1');
-		expect(ui.find('bm:b:support:a17').text).toBe('میان‌بر 8');
+		await ui.tap('bm:h:p:support');
+		expect(ui.find('bm:b:p:support:a17')).toBeUndefined();
+		await ui.press('bm:h:p:support:1');
+		expect(ui.find('bm:b:p:support:a17').text).toBe('میان‌بر 8');
 		for (let i = 0; i < 8; i++) {
-			expect(await editButtonLayout(db, 'support', revision++, { type: 'add', label: `دکمه ${i}`, destination: 'home' })).toBe('saved');
+			expect(await editButtonLayout(db, 'p', 'support', revision++, { type: 'add', label: `دکمه ${i}`, destination: 'home' })).toBe(
+				'saved',
+			);
 		}
-		expect(await editButtonLayout(db, 'support', revision, { type: 'visibility', id: 'a17', hidden: false })).toBe('full');
-		const { layout } = await getButtonLayout(db, 'support');
+		expect(await editButtonLayout(db, 'p', 'support', revision, { type: 'visibility', id: 'a17', hidden: false })).toBe('full');
+		const { layout } = await getButtonLayout(db, 'p', 'support');
 		expect(layout.custom.filter((button) => button.hidden)).toHaveLength(9);
 		expect(layout.custom.filter((button) => !button.hidden)).toHaveLength(8);
 	});
@@ -264,4 +275,54 @@ describe('section button manager', () => {
 		expect(ui.find('m:soon:lang')).toBeDefined();
 		expect(ui.find('m:h')).toBeDefined();
 	});
+});
+
+it('keeps legacy layouts private and lets a private editor color either layout independently', async () => {
+	await setSetting(db, 'button_layout_v1:home', JSON.stringify({ revision: 1, builtIn: { chess: { label: 'شطرنج خصوصی' } }, custom: [] }));
+	const ui = setup();
+	await ui.send('/buttons');
+	await ui.press('bm:g');
+	await ui.press('bm:s:g:home');
+	await ui.press('bm:b:g:home:chess');
+	await ui.press('bm:c:g:home:0:chess');
+	for (const style of ['success', 'primary', 'danger']) expect(ui.find(`bm:y:g:home:0:chess:${style}`).style).toBe(style);
+	await ui.press('bm:y:g:home:0:chess:primary');
+	expect((await getButtonLayout(db, 'g', 'home')).layout.builtIn.chess.style).toBe('primary');
+	await ui.tap('bm:y:g:home:0:chess:danger'); // stale color screen cannot overwrite
+	expect(ui.latest().payload.text).toContain('تغییر ذخیره نشد');
+	await ui.tap('bm:y:p:home:1:chess:orange');
+	await ui.tap('bm:x:home:1:chess'); // pre-split callbacks cannot change either scope
+	expect((await getButtonLayout(db, 'p', 'home')).layout.revision).toBe(1);
+	await ui.tap('bm:y:p:home:1:chess:success');
+	await ui.send('/start', normal);
+	expect(ui.find('cg:h')).toMatchObject({ text: 'شطرنج خصوصی', style: 'success' });
+	await ui.tap('bm:y:p:home:2:chess:default');
+	await ui.send('/start', normal);
+	expect(ui.find('cg:h').text).toBe('شطرنج خصوصی');
+	expect(ui.find('cg:h')).not.toHaveProperty('style');
+	expect((await getButtonLayout(db, 'g', 'home')).layout.builtIn.chess.style).toBe('primary');
+});
+
+it('styles custom shortcuts without changing their destinations or the controls beside them', async () => {
+	const ui = setup();
+	await ui.tap('bm:t:p:settings:0:new:schedule');
+	await ui.send('تقویم', developer, ui.latest().result);
+	await ui.tap('bm:y:p:settings:1:a1:danger');
+	await ui.tap('m:se', normal);
+	expect(ui.find('ps:h')).toEqual({ text: 'تقویم', callback_data: 'ps:h', style: 'danger' });
+	expect(ui.find('m:h')).not.toHaveProperty('style');
+	await ui.tap('bm:y:p:settings:2:a1:default');
+	await ui.tap('m:se', normal);
+	expect(ui.find('ps:h')).toEqual({ text: 'تقویم', callback_data: 'ps:h' });
+});
+
+it('binds a typed label to the chosen layout, not to the chat where it was entered', async () => {
+	const ui = setup();
+	await ui.tap('bm:n:g:home:0:echo');
+	const prompt = ui.latest();
+	expect(prompt.payload.text).toContain('گپ گروهی');
+	await ui.tap('bm:y:p:home:0:chess:primary', founder);
+	await ui.send('بازگو', developer, prompt.result);
+	expect((await getButtonLayout(db, 'g', 'home')).layout.builtIn.echo.label).toBe('بازگو');
+	expect((await getButtonLayout(db, 'p', 'home')).layout.builtIn).toMatchObject({ chess: { style: 'primary' } });
 });

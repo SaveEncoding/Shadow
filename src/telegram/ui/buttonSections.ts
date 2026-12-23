@@ -125,6 +125,22 @@ export const BUTTON_SECTIONS = {
 } satisfies Record<string, Section>;
 
 export type ButtonSection = keyof typeof BUTTON_SECTIONS;
+export type ButtonScope = 'p' | 'g';
+
+export const isButtonScope = (value: unknown): value is ButtonScope => value === 'p' || value === 'g';
+
+export const GROUP_HOME_BUTTONS = {
+	chess: { label: '♟ شطرنج', callback: 'cg:h' },
+	echo: { label: '🔁 بازگویی متن', callback: 'g:echo' },
+	help: { label: 'ℹ️ راهنمای گروه', callback: 'g:help' },
+	channels: { label: '📋 کانال‌های من', callback: 'm:l' },
+	add: { label: '➕ ثبت کانال', callback: 'm:a' },
+	schedule: { label: '📅 زمان‌بندی و پیش‌نویس‌ها', callback: 'ps:h' },
+	stats: { label: '📈 آمار', callback: 'm:st' },
+	settings: { label: '⚙️ تنظیمات', callback: 'm:se' },
+	admin: { label: '🛡 پنل مدیریت', callback: 'm:ad' },
+};
+const groupHomeSectionButtons = Object.entries(GROUP_HOME_BUTTONS).map(([id, button]) => ({ id, ...button }));
 
 // Static navigational destinations only: do not accept raw callback data,
 // external URLs, or object IDs. Destination handlers still check permissions.
@@ -151,7 +167,11 @@ export type ButtonDestination = keyof typeof BUTTON_DESTINATIONS;
 export const isButtonSection = (value: string): value is ButtonSection => Object.prototype.hasOwnProperty.call(BUTTON_SECTIONS, value);
 export const isButtonDestination = (value: string): value is ButtonDestination =>
 	Object.prototype.hasOwnProperty.call(BUTTON_DESTINATIONS, value);
-export const sectionButtons = (section: ButtonSection): readonly SectionButton[] => BUTTON_SECTIONS[section].buttons;
+export const sectionButtons = (section: ButtonSection, scope: ButtonScope): readonly SectionButton[] => {
+	if (scope === 'g' && section === 'home') return groupHomeSectionButtons;
+	if (scope === 'g' && section === 'help') return []; // The group help screen has only fixed navigation.
+	return BUTTON_SECTIONS[section].buttons;
+};
 
 const keyboardSections = new WeakMap<InlineKeyboard, ButtonSection>();
 
@@ -165,8 +185,8 @@ export function keyboardSection(keyboard: InlineKeyboard): ButtonSection | undef
 	return keyboardSections.get(keyboard);
 }
 
-export function matchSectionButton(section: ButtonSection, callback: string): SectionButton | undefined {
-	return sectionButtons(section).find((button) =>
+export function matchSectionButton(section: ButtonSection, scope: ButtonScope, callback: string): SectionButton | undefined {
+	return sectionButtons(section, scope).find((button) =>
 		typeof button.callback === 'string' ? button.callback === callback : button.callback.test(callback),
 	);
 }

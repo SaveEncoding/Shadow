@@ -35,8 +35,9 @@ let handlerPromise: Promise<TelegramHandler> | null = null;
 // Required signature for each entry: (bot, env) => void | Promise<void>
 // Order matters for "message" handlers that don't call next(): echo must stay last.
 const FEATURES: Array<(bot: Bot, env: Env) => void | Promise<void>> = [
-	(bot) => groupChatFeature(bot),
+	// Install button decoration before either group or private menus can render.
 	(bot, env) => buttonManagerFeature(bot, env),
+	(bot) => groupChatFeature(bot),
 	(bot, env) => startCommand(bot, env),
 	(bot, env) => menuFeature(bot, env),
 	(bot, env) => setErrorLogCommand(bot, env),

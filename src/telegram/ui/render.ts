@@ -14,7 +14,7 @@ declare module 'grammy' {
 
 export async function prepareKeyboard(ctx: Context, keyboard: InlineKeyboard): Promise<InlineKeyboard> {
 	const group = isGroup(ctx);
-	const customized = ctx.decorateSectionKeyboard && (!group || ctx.groupManager) ? await ctx.decorateSectionKeyboard(keyboard) : keyboard;
+	const customized = ctx.decorateSectionKeyboard ? await ctx.decorateSectionKeyboard(keyboard) : keyboard;
 	if (!group) return customized;
 	const rows = customized.inline_keyboard
 		.map((row) => row.filter((button) => !('callback_data' in button) || groupCallbackVisible(ctx, button.callback_data)))

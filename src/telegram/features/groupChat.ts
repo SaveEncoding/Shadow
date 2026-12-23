@@ -1,31 +1,35 @@
-import { GrammyError, InlineKeyboard, type Bot, type Context } from 'grammy';
+import { GrammyError, type Bot, type Context } from 'grammy';
 import { isGroup, privateUrl, replyInGroup, sendGroupEcho } from '../services/groupInteractions.js';
 import { isShadowNameCall } from '../utils/shadowName.js';
 import { renderScreen, toast } from '../ui/render.js';
+import { GROUP_HOME_BUTTONS, sectionKeyboard } from '../ui/buttonSections.js';
 
 function home(ctx: Context) {
 	const visibility = ctx.groupVisibility;
 	if (!visibility) return;
-	const menu = new InlineKeyboard();
-	if (visibility.chess) menu.text('♟ شطرنج', 'cg:h');
-	if (visibility.echo) menu.text('🔁 بازگویی متن', 'g:echo');
+	const menu = sectionKeyboard('home');
+	const add = (...ids: (keyof typeof GROUP_HOME_BUTTONS)[]) => {
+		for (const id of ids) {
+			const { label, callback } = GROUP_HOME_BUTTONS[id];
+			menu.text(label, callback);
+		}
+	};
+	if (visibility.chess) add('chess');
+	if (visibility.echo) add('echo');
 	if (visibility.help) {
 		if (visibility.chess || visibility.echo) menu.row();
-		menu.text('ℹ️ راهنمای گروه', 'g:help');
+		add('help');
 	}
 	const publicFeatures = visibility.chess || visibility.echo || visibility.help;
 	if (ctx.groupManager) {
 		if (publicFeatures) menu.row();
-		menu
-			.text('📋 کانال‌های من', 'm:l')
-			.text('➕ ثبت کانال', 'm:a')
-			.row()
-			.text('📅 زمان‌بندی و پیش‌نویس‌ها', 'ps:h')
-			.row()
-			.text('📈 آمار', 'm:st')
-			.text('⚙️ تنظیمات', 'm:se')
-			.row()
-			.text('🛡 پنل مدیریت', 'm:ad');
+		add('channels', 'add');
+		menu.row();
+		add('schedule');
+		menu.row();
+		add('stats', 'settings');
+		menu.row();
+		add('admin');
 	}
 	const hasFeatures = publicFeatures || ctx.groupManager;
 	const groupWarning = ctx.groupManager
@@ -57,7 +61,7 @@ function help(ctx: Context) {
 			'فقط شما می‌توانید از دکمه‌های منوی خودتان استفاده کنید. همهٔ اعضای گروه می‌توانند پیام‌های گروه را ببینند.',
 			`برای فرستادن اطلاعات محرمانه، به Shadow <a href="${privateUrl(ctx)}">پیام خصوصی</a> بدهید.`,
 		].join('\n\n'),
-		new InlineKeyboard().text('🏠 منوی گروه', 'g:home'),
+		sectionKeyboard('help').text('🏠 منوی گروه', 'g:home'),
 	);
 }
 

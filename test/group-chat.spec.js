@@ -700,17 +700,28 @@ it('opens group personal stats and edits bot button settings only through author
 	await t.message('/buttons', act);
 	const editor = t.sends().at(-1);
 	const tap = (data) => t.tap(data, t.stored(group.id, editor.message_id), founder);
-	await tap('bm:s:home');
-	const item = buttons(t.stored(group.id, editor.message_id)).find((data) => data.startsWith('bm:b:home:'));
-	await tap(item);
-	const rename = buttons(t.stored(group.id, editor.message_id)).find((data) => data.startsWith('bm:n:'));
-	await tap(rename);
+	await tap('bm:g');
+	await tap('bm:s:g:home');
+	await tap('bm:b:g:home:chess');
+	await tap('bm:n:g:home:0:chess');
 	const prompt = t.sends().at(-1);
-	await t.message('wrong author', { user: alice, reply_to_message: prompt });
+	await t.message('/start', { user: bob });
+	await db.prepare('UPDATE users SET role = 3 WHERE id = ?').bind(bob.id).run();
+	await t.message('wrong author', { user: bob, reply_to_message: prompt });
 	await t.message('wrong topic', { ...act, thread: topic + 1, reply_to_message: prompt });
-	expect((await getButtonLayout(db, 'home')).layout.revision).toBe(0);
+	expect((await getButtonLayout(db, 'g', 'home')).layout.revision).toBe(0);
 	await t.message('new button label', { ...act, reply_to_message: prompt });
-	expect((await getButtonLayout(db, 'home')).layout.builtIn[item.split(':').at(-1)].label).toBe('new button label');
+	expect((await getButtonLayout(db, 'g', 'home')).layout.builtIn.chess.label).toBe('new button label');
+	const renamed = t.sends().at(-1);
+	const tapRenamed = (data) => t.tap(data, t.stored(group.id, renamed.message_id), founder);
+	await tapRenamed('bm:b:g:home:chess');
+	await tapRenamed('bm:c:g:home:1:chess');
+	const palette = t.stored(group.id, renamed.message_id);
+	await t.tap('bm:y:g:home:1:chess:danger', palette, bob);
+	expect((await getButtonLayout(db, 'g', 'home')).layout.revision).toBe(1);
+	await tapRenamed('bm:y:g:home:1:chess:danger');
+	expect((await getButtonLayout(db, 'g', 'home')).layout.builtIn.chess).toMatchObject({ label: 'new button label', style: 'danger' });
+	expect((await getButtonLayout(db, 'p', 'home')).layout.revision).toBe(0);
 });
 
 it('rechecks a manager role on group replies and expires old group prompts without touching private sessions', async () => {
@@ -780,4 +791,36 @@ it('publishes a due post to its channel without refreshing or recreating a legac
 		[channel.id, 'Publish only to the target channel'],
 	]);
 	expect(t.calls.some((c) => c.method === 'editMessageText')).toBe(false);
+});
+
+it('renders group-specific colors for ordinary members while keeping feature switches and group ownership', async () => {
+	const t = await setup();
+	const { editButtonLayout } = await import('../src/telegram/db/buttonLayouts.js');
+	const { setGroupVisibility } = await import('../src/telegram/db/groupVisibility.js');
+	await editButtonLayout(db, 'p', 'home', 0, { type: 'style', id: 'chess', style: 'danger' });
+	await editButtonLayout(db, 'g', 'home', 0, { type: 'style', id: 'chess', style: 'success' });
+	await editButtonLayout(db, 'g', 'home', 1, { type: 'visibility', id: 'echo', hidden: true });
+	await editButtonLayout(db, 'g', 'home', 2, { type: 'add', destination: 'help', label: 'Group help shortcut' });
+	await editButtonLayout(db, 'g', 'home', 3, { type: 'style', id: 'a3', style: 'primary' });
+	await editButtonLayout(db, 'g', 'home', 4, { type: 'add', destination: 'admin', label: 'Private admin shortcut' });
+	await t.message('Shadow');
+	const menu = t.sends().at(-1);
+	const button = (menu, callback_data) => menu.reply_markup.inline_keyboard.flat().find((b) => b.callback_data === callback_data);
+	expect(button(menu, 'cg:h').style).toBe('success');
+	expect(button(menu, 'g:echo')).toBeUndefined();
+	expect(button(menu, 'm:hp')).toEqual({ text: 'Group help shortcut', callback_data: 'm:hp', style: 'primary' });
+	expect(button(menu, 'm:ad')).toBeUndefined();
+	t.clear();
+	await t.tap('m:hp', menu, bob);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
+	await t.tap('m:hp', menu, alice);
+	expect(t.calls.at(-1).method).toBe('editMessageText');
+	await t.message('Shadow', { chat: dm });
+	expect(button(t.sends().at(-1), 'cg:h').style).toBe('danger');
+	await setGroupVisibility(db, 'help', false);
+	await t.message('/start', { chat: basicGroup });
+	const disabled = t.sends().at(-1);
+	expect(button(disabled, 'm:hp')).toBeUndefined();
+	expect(button(disabled, 'g:help')).toBeUndefined();
+	expect(button(disabled, 'cg:h').style).toBe('success');
 });

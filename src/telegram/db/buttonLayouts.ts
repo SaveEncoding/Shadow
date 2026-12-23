@@ -1,12 +1,17 @@
+import type { InlineKeyboardButton } from 'grammy/types';
 import { getSetting } from './settings.js';
-import { isButtonDestination, sectionButtons, type ButtonDestination, type ButtonSection } from '../ui/buttonSections.js';
+import { isButtonDestination, sectionButtons, type ButtonDestination, type ButtonScope, type ButtonSection } from '../ui/buttonSections.js';
 
 const MAX_VISIBLE_CUSTOM_BUTTONS = 8;
 const MAX_SAVED_CUSTOM_BUTTONS = 64;
 
+export type ButtonStyle = NonNullable<InlineKeyboardButton['style']>;
+export const isButtonStyle = (value: unknown): value is ButtonStyle => value === 'success' || value === 'primary' || value === 'danger';
+
 interface ButtonOverride {
 	label?: string;
 	hidden?: boolean;
+	style?: ButtonStyle;
 }
 
 export interface CustomButton {
@@ -14,6 +19,7 @@ export interface CustomButton {
 	label: string;
 	destination: ButtonDestination;
 	hidden: boolean;
+	style?: ButtonStyle;
 }
 
 interface ButtonLayout {
@@ -31,9 +37,12 @@ export type ButtonEdit =
 	| { type: 'add'; label: string; destination: ButtonDestination }
 	| { type: 'rename'; id: string; label: string }
 	| { type: 'move'; id: string; destination: ButtonDestination }
-	| { type: 'visibility'; id: string; hidden: boolean };
+	| { type: 'visibility'; id: string; hidden: boolean }
+	| { type: 'style'; id: string; style: ButtonStyle | undefined };
 
-const key = (section: ButtonSection) => `button_layout_v1:${section}`;
+// Keep existing saved private layouts; group layouts start from their own defaults.
+const key = (scope: ButtonScope, section: ButtonSection) =>
+	scope === 'g' ? `button_layout_v1:g:${section}` : `button_layout_v1:${section}`;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const validRevision = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 
@@ -54,11 +63,12 @@ function readLayout(raw: string | null): ButtonLayout {
 		if (
 			!record(button) ||
 			(button.label !== undefined && !validButtonLabel(button.label)) ||
-			(button.hidden !== undefined && typeof button.hidden !== 'boolean')
+			(button.hidden !== undefined && typeof button.hidden !== 'boolean') ||
+			(button.style !== undefined && !isButtonStyle(button.style))
 		) {
 			throw new Error('Invalid built-in button');
 		}
-		builtIn[id] = { label: button.label, hidden: button.hidden };
+		builtIn[id] = { label: button.label, hidden: button.hidden, style: button.style };
 	}
 	const custom: CustomButton[] = [];
 	const seen = new Set<string>();
@@ -71,11 +81,12 @@ function readLayout(raw: string | null): ButtonLayout {
 			!validButtonLabel(button.label) ||
 			typeof button.destination !== 'string' ||
 			!isButtonDestination(button.destination) ||
-			typeof button.hidden !== 'boolean'
+			typeof button.hidden !== 'boolean' ||
+			(button.style !== undefined && !isButtonStyle(button.style))
 		)
 			throw new Error('Invalid custom button');
 		seen.add(button.id);
-		custom.push({ id: button.id, label: button.label, destination: button.destination, hidden: button.hidden });
+		custom.push({ id: button.id, label: button.label, destination: button.destination, hidden: button.hidden, style: button.style });
 	}
 	if (custom.length > MAX_SAVED_CUSTOM_BUTTONS || visibleCount(custom) > MAX_VISIBLE_CUSTOM_BUTTONS) {
 		throw new Error('Invalid number of custom buttons');
@@ -88,20 +99,25 @@ const visibleCount = (custom: readonly CustomButton[]) => custom.filter((button)
 export const canAddCustomButton = ({ custom }: ButtonLayout): boolean =>
 	custom.length < MAX_SAVED_CUSTOM_BUTTONS && visibleCount(custom) < MAX_VISIBLE_CUSTOM_BUTTONS;
 
-export async function getButtonLayout(db: D1Database, section: ButtonSection): Promise<StoredLayout> {
-	const raw = await getSetting(db, key(section));
+export async function getButtonLayout(db: D1Database, scope: ButtonScope, section: ButtonSection): Promise<StoredLayout> {
+	const raw = await getSetting(db, key(scope, section));
 	return { raw, layout: readLayout(raw) };
 }
 
 export async function editButtonLayout(
 	db: D1Database,
+	scope: ButtonScope,
 	section: ButtonSection,
 	expectedRevision: number,
 	edit: ButtonEdit,
 ): Promise<'saved' | 'stale' | 'invalid' | 'full'> {
-	const { raw, layout } = await getButtonLayout(db, section);
+	const { raw, layout } = await getButtonLayout(db, scope, section);
 	if (layout.revision !== expectedRevision) return 'stale';
-	if (('label' in edit && !validButtonLabel(edit.label)) || ('destination' in edit && !isButtonDestination(edit.destination)))
+	if (
+		('label' in edit && !validButtonLabel(edit.label)) ||
+		('destination' in edit && !isButtonDestination(edit.destination)) ||
+		(edit.type === 'style' && edit.style !== undefined && !isButtonStyle(edit.style))
+	)
 		return 'invalid';
 	const revision = layout.revision + 1;
 	if (!validRevision(revision)) return 'invalid';
@@ -113,13 +129,15 @@ export async function editButtonLayout(
 		if (custom) {
 			if (edit.type === 'rename') custom.label = edit.label;
 			else if (edit.type === 'move') custom.destination = edit.destination;
+			else if (edit.type === 'style') custom.style = edit.style;
 			else {
 				if (!edit.hidden && custom.hidden && visibleCount(layout.custom) >= MAX_VISIBLE_CUSTOM_BUTTONS) return 'full';
 				custom.hidden = edit.hidden;
 			}
 		} else {
-			if (edit.type === 'move' || !sectionButtons(section).some((button) => button.id === edit.id)) return 'invalid';
-			const modifier = edit.type === 'rename' ? { label: edit.label } : { hidden: edit.hidden };
+			if (edit.type === 'move' || !sectionButtons(section, scope).some((button) => button.id === edit.id)) return 'invalid';
+			const modifier =
+				edit.type === 'rename' ? { label: edit.label } : edit.type === 'style' ? { style: edit.style } : { hidden: edit.hidden };
 			layout.builtIn[edit.id] = { ...layout.builtIn[edit.id], ...modifier };
 		}
 	}
@@ -127,12 +145,13 @@ export async function editButtonLayout(
 	const next = JSON.stringify(layout);
 	// The revision protects against stale screens; the single conditional SQL
 	// write protects concurrent requests that both read the same revision.
+	const storageKey = key(scope, section);
 	const change =
 		raw === null
-			? await db.prepare('INSERT INTO bot_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING').bind(key(section), next).run()
+			? await db.prepare('INSERT INTO bot_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING').bind(storageKey, next).run()
 			: await db
 					.prepare('UPDATE bot_settings SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ? AND value = ?')
-					.bind(next, key(section), raw)
+					.bind(next, storageKey, raw)
 					.run();
 	return change.meta.changes === 1 ? 'saved' : 'stale';
 }
