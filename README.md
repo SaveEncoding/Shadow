@@ -52,6 +52,10 @@ After deploy, register the Telegram webhook with the same secret:
 https://api.telegram.org/bot<TELEGRAM_TOKEN>/setWebhook?url=https://<your-worker-domain>/telegram&secret_token=<TELEGRAM_WEBHOOK_SECRET>
 ```
 
+## Optional: higher quality from public Telegram sources
+
+Shadow can use a [separate read-only Telegram media service](services/mtproto-reader/README.md) to fetch the largest available media for explicitly approved public channels. The existing document/inline setting still applies, and the feature is off unless configured.
+
 ## مدیریت دکمه‌های ربات
 
 بنیان‌گذار و توسعه‌دهنده می‌توانند در چت خصوصی با `/buttons` یا از «پنل مدیریت ← مدیریت دکمه‌ها» یک بخش را انتخاب کنند. دکمه‌های قابل مدیریت را می‌شود تغییر نام داد یا پنهان کرد؛ برای برگرداندن دکمه به همان بخش، «دکمه‌های پنهان» را باز کنید. دکمهٔ جدید فقط میان‌بری به یکی از بخش‌های موجود شدو است و می‌شود مقصدش را تغییر داد. مجوز بخش مقصد تغییر نمی‌کند.
