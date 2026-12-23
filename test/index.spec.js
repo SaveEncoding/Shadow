@@ -11,6 +11,7 @@ const {
 	publishDuePostsMock,
 	runScheduledCleanupMock,
 	refreshChannelAdminsMock,
+	removeIdleKeyboardsMock,
 } = vi.hoisted(() => ({
 	handleTelegramUpdateMock: vi.fn(),
 	handleWebsiteUpdateMock: vi.fn(),
@@ -18,6 +19,7 @@ const {
 	publishDuePostsMock: vi.fn(),
 	runScheduledCleanupMock: vi.fn(),
 	refreshChannelAdminsMock: vi.fn(),
+	removeIdleKeyboardsMock: vi.fn(),
 }));
 
 vi.mock('../src/telegram/main-tel.js', () => ({
@@ -29,6 +31,7 @@ vi.mock('../src/website/main-web.js', () => ({
 vi.mock('../src/telegram/publishQueue.js', () => ({
 	publishDuePosts: publishDuePostsMock,
 }));
+vi.mock('../src/telegram/services/idleKeyboards.js', () => ({ removeIdleKeyboards: removeIdleKeyboardsMock }));
 vi.mock('../src/telegram/scheduled.js', () => ({
 	runScheduledCleanup: runScheduledCleanupMock,
 }));
@@ -118,9 +121,10 @@ describe('Worker.scheduled (cron router)', () => {
 		publishDuePostsMock.mockResolvedValue({});
 		runScheduledCleanupMock.mockResolvedValue(undefined);
 		refreshChannelAdminsMock.mockResolvedValue(undefined);
+		removeIdleKeyboardsMock.mockResolvedValue(undefined);
 	});
 
-	it('routes the publish-queue cron to the queue, not to cleanup', async () => {
+	it('runs publication and idle keyboard cleanup in the minute cron', async () => {
 		const app = await worker();
 		const ctx = createExecutionContext();
 
@@ -128,6 +132,7 @@ describe('Worker.scheduled (cron router)', () => {
 		await waitOnExecutionContext(ctx);
 
 		expect(publishDuePostsMock).toHaveBeenCalledTimes(1);
+		expect(removeIdleKeyboardsMock).toHaveBeenCalledTimes(1);
 		expect(runScheduledCleanupMock).not.toHaveBeenCalled();
 	});
 
@@ -145,6 +150,7 @@ describe('Worker.scheduled (cron router)', () => {
 		expect(refreshChannelAdminsMock).toHaveBeenCalledTimes(1);
 
 		expect(publishDuePostsMock).not.toHaveBeenCalled();
+		expect(removeIdleKeyboardsMock).not.toHaveBeenCalled();
 	});
 
 	it('regression: an unknown cron runs nothing (previously it ran the cleanup)', async () => {
@@ -156,7 +162,18 @@ describe('Worker.scheduled (cron router)', () => {
 
 		expect(runScheduledCleanupMock).not.toHaveBeenCalled();
 		expect(publishDuePostsMock).not.toHaveBeenCalled();
+		expect(removeIdleKeyboardsMock).not.toHaveBeenCalled();
 		expect(refreshChannelAdminsMock).not.toHaveBeenCalled();
+	});
+
+	it('reports keyboard cleanup failures without stopping publication', async () => {
+		removeIdleKeyboardsMock.mockRejectedValueOnce(new Error('keyboard cleanup failed'));
+		const app = await worker();
+		const ctx = createExecutionContext();
+		await app.scheduled({ cron: '* * * * *' }, env, ctx);
+		await waitOnExecutionContext(ctx);
+		expect(publishDuePostsMock).toHaveBeenCalledTimes(1);
+		expect(reportErrorToAdminMock.mock.calls[0][1]).toBe('cron:idle-keyboards');
 	});
 
 	it('reports a failing cron instead of crashing', async () => {

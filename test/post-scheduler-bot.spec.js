@@ -162,7 +162,7 @@ function callbackUpdate(data, from = USER) {
 			from,
 			chat_instance: 'ci',
 			data,
-			message: { message_id: 50, date: 1_700_000_000, chat: CHAT, text: 'previous' },
+			message: { message_id: 50, date: Math.floor(Date.now() / 1000), chat: CHAT, text: 'previous' },
 		},
 	};
 }
