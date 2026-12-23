@@ -68,6 +68,12 @@ A menu or notification with action buttons stays active for five minutes after i
 
 To change the timeout for newly shown or used keyboards, set the optional Worker variable `TELEGRAM_BUTTON_IDLE_SECONDS` (whole seconds, `1` through `86400`; default `300`). The minute cron normally removes buttons on the next tick after the deadline; delays or retries can leave already-inactive buttons visible longer. The bot creates the small D1 bookkeeping table on first use if it isn't present.
 
+### Temporary setup replies
+
+In private chats, Shadow removes selected standalone setup prompts (such as button names and custom publish delays), input-correction hints, and progress-only replies after 20 minutes. The existing input windows do not change: a prompt may still be visible after it stops accepting replies. The minute cron normally removes eligible replies on its next tick; busy periods or Telegram errors can delay cleanup.
+
+Shadow does not scan chat history or delete messages that users sent. Menus, save and cancellation confirmations, queue previews, publication notices, channel posts, and error logs are outside this cleanup. If a temporary prompt leads to a result, the result is sent as a separate, permanent message. The bot creates its D1 cleanup table on first use if needed.
+
 ## Test
 
 ```bash

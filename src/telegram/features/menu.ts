@@ -1,6 +1,7 @@
 import { CUSTOM_DELAY_HEADING } from '../ui/schedulerScreens.js';
 import type { Bot, Context } from 'grammy';
 import { UserService } from '../services/userService.js';
+import { replyTransient } from '../services/transientReplies.js';
 import { getChannels, getChannelByTelegramId, isUserChannelAdmin, setOfficialSuffix, setSuffixSkipMarker } from '../db/channels.js';
 import type { ChannelRow } from '../db/rows.js';
 import type { Env } from '../../types.js';
@@ -285,7 +286,7 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 		}
 
 		if (!text) {
-			await ctx.reply('متن خالی پذیرفته نمی‌شود. دوباره بفرستید یا انصراف دهید.');
+			await replyTransient(ctx, env.my_database, 'متن خالی پذیرفته نمی‌شود. دوباره بفرستید یا انصراف دهید.');
 			return;
 		}
 

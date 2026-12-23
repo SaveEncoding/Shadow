@@ -224,3 +224,15 @@ CREATE TABLE IF NOT EXISTS ui_idle_keyboards (
   PRIMARY KEY (chat_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_ui_idle_keyboards_due ON ui_idle_keyboards (next_attempt_at);
+
+-- Allowlist of standalone temporary bot replies. Times are UTC Unix milliseconds.
+CREATE TABLE IF NOT EXISTS ui_transient_replies (
+  bot_id INTEGER NOT NULL,
+  chat_id INTEGER NOT NULL,
+  message_id INTEGER NOT NULL,
+  sent_at INTEGER NOT NULL,
+  next_attempt_at INTEGER NOT NULL,
+  claim_until INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bot_id, chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ui_transient_replies_due ON ui_transient_replies (bot_id, next_attempt_at);
