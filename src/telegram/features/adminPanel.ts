@@ -99,9 +99,12 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 				'(سطح بنیان‌گذار فقط از طریق env قابل تنظیم است.)',
 			sectionKeyboard('roles')
 				.text('📋 لیست ادمین‌ها/VIP', 'admin:list_privileged')
+				.primary()
 				.row()
 				.text('« پنل مدیریت', 'm:ad')
-				.text('🏠 منوی اصلی', 'm:h'),
+				.danger()
+				.text('🏠 منوی اصلی', 'm:h')
+				.danger(),
 		);
 	});
 
@@ -111,7 +114,7 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 			return renderScreen(
 				ctx,
 				'هنوز کاربر VIP یا بالاتری ثبت نشده.',
-				sectionKeyboard('users').text('« بازگشت', 'm:ad').text('🏠 منوی اصلی', 'm:h'),
+				sectionKeyboard('users').text('« بازگشت', 'm:ad').danger().text('🏠 منوی اصلی', 'm:h').danger(),
 			);
 		}
 		const text = rows
@@ -124,7 +127,7 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 		await renderScreen(
 			ctx,
 			`📋 <b>کاربران دارای نقش ویژه</b>\n\n${text}`,
-			sectionKeyboard('users').text('« بازگشت', 'm:ad').text('🏠 منوی اصلی', 'm:h'),
+			sectionKeyboard('users').text('« بازگشت', 'm:ad').danger().text('🏠 منوی اصلی', 'm:h').danger(),
 		);
 	});
 

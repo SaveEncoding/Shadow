@@ -400,7 +400,7 @@ export async function maybeOfferSuffixApply(ctx: Context, env: SuffixEnv, channe
 	}
 
 	const kind = content.kind === 'caption' ? 'c' : 't';
-	const kb = new InlineKeyboard().text('➕ افزودن پسوند رسمی', `asfx:${channel.id}:${origin.message_id}:${kind}`);
+	const kb = new InlineKeyboard().text('➕ افزودن پسوند رسمی', `asfx:${channel.id}:${origin.message_id}:${kind}`).success();
 
 	await replyInContext(ctx, `پسوند رسمی برای «${channel.title}» تنظیم شده.\n` + `اگر می‌خواهید به همین پست در کانال اضافه شود:`, {
 		reply_markup: kb,

@@ -38,7 +38,7 @@ import { renderScreen, toast, toastAlert } from '../ui/render.js';
 const ROOT = 'bm';
 const SCOPE_LABELS = { p: '👤 چت خصوصی', g: '👥 گپ گروهی' } satisfies Record<ButtonScope, string>;
 const STYLE_LABELS = { success: 'سبز', primary: 'آبی', danger: 'قرمز' } satisfies Record<ButtonStyle, string>;
-const DEFAULT_STYLE = 'پیش‌فرض تلگرام';
+const automaticStyleLabel = (style: ButtonStyle) => `رنگ خودکار (${STYLE_LABELS[style]})`;
 const PROMPT_HEAD = '✏️ مدیریت دکمه‌ها';
 const LIST_PAGE_SIZE = 8;
 const PROMPT_TTL_MS = 5 * 60_000;
@@ -115,7 +115,7 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		for (const button of visible) {
 			const target = BUTTON_DESTINATIONS[button.destination];
 			if (role >= target.minRole)
-				rows.push([{ text: button.label, callback_data: target.callback, ...(button.style ? { style: button.style } : {}) }]);
+				rows.push([{ text: button.label, callback_data: target.callback, style: button.style ?? target.defaultStyle }]);
 		}
 		return new InlineKeyboard(rows);
 	}
@@ -148,9 +148,12 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 	async function root(ctx: Context) {
 		const kb = new InlineKeyboard()
 			.text(SCOPE_LABELS.p, `${ROOT}:p`)
+			.primary()
 			.text(SCOPE_LABELS.g, `${ROOT}:g`)
+			.primary()
 			.row()
-			.text(EXIT_BUTTON, `${ROOT}:e`);
+			.text(EXIT_BUTTON, `${ROOT}:e`)
+			.danger();
 		await renderScreen(ctx, '🎛 <b>مدیریت دکمه‌ها</b>\n\nچیدمان کدام محیط را می‌خواهید تغییر دهید؟', kb);
 	}
 
@@ -193,6 +196,13 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 	}
 
 	function entries(scope: ButtonScope, section: ButtonSection, layout: Awaited<ReturnType<typeof getButtonLayout>>['layout']) {
+		// Match the real keyboard's colors, including controls with shared callbacks.
+		const defaults = new Map<string, ButtonStyle>();
+		for (const button of layoutTemplate(scope, section).inline_keyboard.flat()) {
+			if (!('callback_data' in button) || !button.style) continue;
+			const item = matchSectionButton(section, scope, button.callback_data);
+			if (item) defaults.set(item.id, button.style);
+		}
 		return [
 			...sectionButtons(section, scope).map((button) => ({
 				id: button.id,
@@ -200,8 +210,9 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 				hidden: layout.builtIn[button.id]?.hidden === true,
 				destination: undefined,
 				style: layout.builtIn[button.id]?.style,
+				defaultStyle: defaults.get(button.id) ?? 'primary',
 			})),
-			...layout.custom,
+			...layout.custom.map((button) => ({ ...button, defaultStyle: BUTTON_DESTINATIONS[button.destination].defaultStyle })),
 		];
 	}
 
@@ -223,16 +234,19 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 			kb.add({
 				text: button.label,
 				callback_data: `${ROOT}:b:${scope}:${section}:${button.id}`,
-				...(button.style ? { style: button.style } : {}),
+				style: button.style ?? button.defaultStyle,
 			}).row();
 		}
 		const list = `${ROOT}:${hidden ? 'h' : 's'}:${scope}:${section}`;
-		if (page > 0) kb.text('صفحهٔ قبل', `${list}:${page - 1}`);
-		if (page < lastPage) kb.text('صفحهٔ بعد', `${list}:${page + 1}`);
+		if (page > 0) kb.text('صفحهٔ قبل', `${list}:${page - 1}`).danger();
+		if (page < lastPage) kb.text('صفحهٔ بعد', `${list}:${page + 1}`).primary();
 		if (lastPage > 0) kb.row();
-		if (!hidden && canAddCustomButton(layout)) kb.text('➕ افزودن دکمه', `${ROOT}:d:${scope}:${section}:${layout.revision}:new`).row();
-		kb.text(hidden ? '👁 دکمه‌های نمایان' : '🙈 دکمه‌های پنهان', `${ROOT}:${hidden ? 's' : 'h'}:${scope}:${section}`).row();
-		kb.text('« بازگشت به بخش', previewCallback(scope, section)).text(EXIT_BUTTON, `${ROOT}:e`);
+		if (!hidden && canAddCustomButton(layout))
+			kb.text('➕ افزودن دکمه', `${ROOT}:d:${scope}:${section}:${layout.revision}:new`).success().row();
+		kb.text(hidden ? '👁 دکمه‌های نمایان' : '🙈 دکمه‌های پنهان', `${ROOT}:${hidden ? 's' : 'h'}:${scope}:${section}`)
+			.primary()
+			.row();
+		kb.text('« بازگشت به بخش', previewCallback(scope, section)).danger().text(EXIT_BUTTON, `${ROOT}:e`).danger();
 		const heading = hidden ? 'دکمه‌های پنهان' : 'دکمه‌های نمایان';
 		await renderScreen(
 			ctx,
@@ -249,16 +263,21 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		const suffix = `${scope}:${section}:${layout.revision}:${id}`;
 		const kb = new InlineKeyboard();
 		if (!item.hidden) {
-			kb.text('✏️ ویرایش نام', `${ROOT}:n:${suffix}`).row();
-			if (item.destination) kb.text('🔗 تغییر مقصد', `${ROOT}:d:${suffix}`).row();
+			kb.text('✏️ ویرایش نام', `${ROOT}:n:${suffix}`).success().row();
+			if (item.destination) kb.text('🔗 تغییر مقصد', `${ROOT}:d:${suffix}`).success().row();
 		}
-		kb.text('🎨 تغییر رنگ', `${ROOT}:c:${suffix}`).row();
-		kb.text(item.hidden ? '↩️ بازگرداندن' : '🙈 پنهان کردن', `${ROOT}:${item.hidden ? 'r' : 'x'}:${suffix}`).row();
-		kb.text('« بازگشت به فهرست', `${ROOT}:${item.hidden ? 'h' : 's'}:${scope}:${section}`).text(EXIT_BUTTON, `${ROOT}:e`);
+		kb.text('🎨 تغییر رنگ', `${ROOT}:c:${suffix}`).success().row();
+		kb.text(item.hidden ? '↩️ بازگرداندن' : '🙈 پنهان کردن', `${ROOT}:${item.hidden ? 'r' : 'x'}:${suffix}`)
+			.danger()
+			.row();
+		kb.text('« بازگشت به فهرست', `${ROOT}:${item.hidden ? 'h' : 's'}:${scope}:${section}`)
+			.danger()
+			.text(EXIT_BUTTON, `${ROOT}:e`)
+			.danger();
 		const destination = item.destination ? `\nمقصد: ${BUTTON_DESTINATIONS[item.destination].label}` : '';
 		await renderScreen(
 			ctx,
-			`<b>${escapeHtml(item.label)}</b>\n${item.hidden ? 'پنهان' : 'نمایان'}${destination}\nرنگ: ${item.style ? STYLE_LABELS[item.style] : DEFAULT_STYLE}\n${SCOPE_LABELS[scope]} › ${BUTTON_SECTIONS[section].label}`,
+			`<b>${escapeHtml(item.label)}</b>\n${item.hidden ? 'پنهان' : 'نمایان'}${destination}\n${item.style ? `رنگ: ${STYLE_LABELS[item.style]}` : automaticStyleLabel(item.defaultStyle)}\n${SCOPE_LABELS[scope]} › ${BUTTON_SECTIONS[section].label}`,
 			kb,
 		);
 	}
@@ -272,8 +291,10 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		for (const style of ['success', 'primary', 'danger'] as const) {
 			kb.text(`${item.style === style ? '✓ ' : ''}${STYLE_LABELS[style]}`, `${ROOT}:y:${suffix}:${style}`).style(style);
 		}
-		kb.row().text(`${item.style ? '' : '✓ '}${DEFAULT_STYLE}`, `${ROOT}:y:${suffix}:default`);
-		kb.row().text('« بازگشت', `${ROOT}:b:${scope}:${section}:${id}`).text(EXIT_BUTTON, `${ROOT}:e`);
+		kb.row()
+			.text(`${item.style ? '' : '✓ '}${automaticStyleLabel(item.defaultStyle)}`, `${ROOT}:y:${suffix}:default`)
+			.style(item.defaultStyle);
+		kb.row().text('« بازگشت', `${ROOT}:b:${scope}:${section}:${id}`).danger().text(EXIT_BUTTON, `${ROOT}:e`).danger();
 		await renderScreen(
 			ctx,
 			`🎨 <b>${SCOPE_LABELS[scope]} › ${BUTTON_SECTIONS[section].label}</b>\n\nرنگ دکمهٔ «${escapeHtml(item.label)}» را انتخاب کنید.`,
@@ -289,9 +310,9 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		const kb = new InlineKeyboard();
 		Object.entries(BUTTON_DESTINATIONS).forEach(([target, item], index) => {
 			if (index > 0 && index % 2 === 0) kb.row();
-			kb.text(item.label, `${ROOT}:t:${scope}:${section}:${revision}:${id}:${target}`);
+			kb.text(item.label, `${ROOT}:t:${scope}:${section}:${revision}:${id}:${target}`).success();
 		});
-		kb.row().text('« بازگشت', `${ROOT}:s:${scope}:${section}`).text(EXIT_BUTTON, `${ROOT}:e`);
+		kb.row().text('« بازگشت', `${ROOT}:s:${scope}:${section}`).danger().text(EXIT_BUTTON, `${ROOT}:e`).danger();
 		await renderScreen(
 			ctx,
 			`🔗 <b>${SCOPE_LABELS[scope]} › ${BUTTON_SECTIONS[section].label}</b>\n\nمقصد دکمه را از بین بخش‌های موجود ربات انتخاب کنید.`,

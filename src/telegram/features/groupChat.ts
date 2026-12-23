@@ -39,7 +39,7 @@ function help(ctx: Context) {
 			'فقط شما می‌توانید از دکمه‌های منوی خودتان استفاده کنید. همهٔ اعضای گروه می‌توانند پیام‌های گروه را ببینند.',
 			`برای فرستادن اطلاعات محرمانه، به Shadow <a href="${privateUrl(ctx)}">پیام خصوصی</a> بدهید.`,
 		].join('\n\n'),
-		sectionKeyboard('help').text('🏠 منوی گروه', 'g:home'),
+		sectionKeyboard('help').text('🏠 منوی گروه', 'g:home').danger(),
 	);
 }
 

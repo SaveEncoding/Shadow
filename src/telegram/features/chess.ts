@@ -121,7 +121,14 @@ export function screenFor(row: StoredGame, { selected = null, targets = [], stat
 	if (status.over || row.game.result) {
 		return {
 			text: gameOverText({ position, game: row.game, mode: row.mode }),
-			keyboard: new InlineKeyboard().text('♟ بازی جدید', 'cg:n').text('📄 PGN', 'cg:p').row().text('🏠 منو', 'm:h'),
+			keyboard: new InlineKeyboard()
+				.text('♟ بازی جدید', 'cg:n')
+				.success()
+				.text('📄 PGN', 'cg:p')
+				.primary()
+				.row()
+				.text('🏠 منو', 'm:h')
+				.danger(),
 			position,
 			status,
 		};
@@ -266,7 +273,7 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 		const { userId } = chessContext(ctx);
 		const stats = userId ? await getChessStats(db, userId) : null;
 		if (!stats) return toast(ctx, 'آماری موجود نیست.');
-		return renderScreen(ctx, chessStatsText(stats), sectionKeyboard('chessstats').text('🔙 بازگشت', 'cg:h'));
+		return renderScreen(ctx, chessStatsText(stats), sectionKeyboard('chessstats').text('🔙 بازگشت', 'cg:h').danger());
 	});
 
 	bot.callbackQuery('cg:n', openHome);
@@ -384,7 +391,7 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 
 		if (pgn.length <= 3_500) {
 			const text = `<pre>${escapeHtml(pgn)}</pre>`;
-			const options = { parse_mode: 'HTML' as const, reply_markup: new InlineKeyboard().text('🔙 بازگشت به بازی', 'cg:resume') };
+			const options = { parse_mode: 'HTML' as const, reply_markup: new InlineKeyboard().text('🔙 بازگشت به بازی', 'cg:resume').danger() };
 			if (isGroup(ctx)) await replyInGroup(ctx, text, options, 'buttons');
 			else await ctx.reply(text, options);
 			return toast(ctx, 'PGN ارسال شد.');
