@@ -21,7 +21,7 @@ export function createBot(env: Env): Bot {
 
 	const bot = new Bot(env.TELEGRAM_TOKEN);
 	trackIdleKeyboards(bot.api, env);
-	bot.use(gateGroupInteractions(env.my_database));
+	bot.use(gateGroupInteractions(env));
 	bot.use(gateIdleKeyboardCallbacks(env));
 	const userService = new UserService(env.my_database);
 

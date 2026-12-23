@@ -1,3 +1,4 @@
+import type { GroupInputRef } from './db/groupInputs.js';
 /**
  * گرفتن پست‌های کانال مبدأ و ریختن آن‌ها در صف انتشار.
  *
@@ -186,9 +187,10 @@ export function captureManualAlbum(
 	userId: number,
 	session: CaptureSession | null,
 	now: number,
+	prompt?: GroupInputRef,
 ) {
 	const item = unsupportedReason(message) ? null : extractPostItem(message);
-	return appendManualAlbumItem(db, userId, mediaGroupId, albumItem(message, item), now, now + ALBUM_GRACE_SECONDS, session);
+	return appendManualAlbumItem(db, userId, mediaGroupId, albumItem(message, item), now, now + ALBUM_GRACE_SECONDS, session, prompt);
 }
 
 export type CaptureOutcome =
