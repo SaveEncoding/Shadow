@@ -1,4 +1,4 @@
-import { replyInContext, isGroup, groupInputData, sendGroupInput, takeGroupInput } from '../services/groupInteractions.js';
+import { replyInContext, isGroup, groupThread, groupInputData, sendGroupInput, takeGroupInput } from '../services/groupInteractions.js';
 import { InlineKeyboard, type Bot, type Context, type NextFunction } from 'grammy';
 import type { Env } from '../../types.js';
 import { escapeHtml } from '../../core/text/escape.js';
@@ -12,7 +12,8 @@ import {
 	type ButtonEdit,
 	type ButtonStyle,
 } from '../db/buttonLayouts.js';
-import { getSetting, setSetting } from '../db/settings.js';
+import { cancelGroupButtonPrompt } from '../db/groupInputs.js';
+import { consumeSetting, getSetting, setSetting } from '../db/settings.js';
 import { replyTransient } from '../services/transientReplies.js';
 import { requireRole } from '../middleware/requireRole.js';
 import { UserService } from '../services/userService.js';
@@ -29,7 +30,10 @@ import {
 	type ButtonSection,
 	type ButtonScope,
 } from '../ui/buttonSections.js';
-import { renderScreen, toastAlert } from '../ui/render.js';
+import { EXIT_BUTTON, layoutPreviewKeyboard, layoutTemplate, previewCallback } from '../ui/buttonLayoutPreview.js';
+import { homeKeyboard, homeText } from '../ui/screens.js';
+import { renderGroupHome } from './groupChat.js';
+import { renderScreen, toast, toastAlert } from '../ui/render.js';
 
 const ROOT = 'bm';
 const SCOPE_LABELS = { p: '👤 چت خصوصی', g: '👥 گپ گروهی' } satisfies Record<ButtonScope, string>;
@@ -45,17 +49,19 @@ interface Prompt {
 	expiresAt: number;
 	scope: ButtonScope;
 	section: ButtonSection;
+	menuMessageId?: number;
 	revision: number;
 	edit: { type: 'add'; destination: ButtonDestination } | { type: 'rename'; id: string };
 }
 
-function readPrompt(raw: string | null, messageId: number): Prompt | null {
+function readPrompt(raw: string | null, messageId?: number): Prompt | null {
 	if (!raw) return null;
 	try {
 		const p = JSON.parse(raw) as Prompt;
 		if (
 			!p ||
-			p.messageId !== messageId ||
+			(messageId !== undefined && p.messageId !== messageId) ||
+			(p.menuMessageId !== undefined && (!Number.isSafeInteger(p.menuMessageId) || p.menuMessageId < 1)) ||
 			!Number.isSafeInteger(p.expiresAt) ||
 			p.expiresAt <= Date.now() ||
 			!isButtonScope(p.scope) ||
@@ -82,6 +88,38 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 			await replyInContext(ctx, '⛔ دسترسی کافی ندارید.');
 		});
 
+	async function applyLayout(
+		keyboard: InlineKeyboard,
+		scope: ButtonScope,
+		section: ButtonSection,
+		layout: Awaited<ReturnType<typeof getButtonLayout>>['layout'],
+		roleOf: () => Promise<number>,
+	) {
+		if (layout.revision === 0) return keyboard;
+		const rows = keyboard.inline_keyboard
+			.map((row) =>
+				row.flatMap((button) => {
+					const matched = 'callback_data' in button ? matchSectionButton(section, scope, button.callback_data) : undefined;
+					const override = matched && layout.builtIn[matched.id];
+					if (override?.hidden) return [];
+					if (!override?.label) return [override?.style ? { ...button, style: override.style } : button];
+					// Keep state indicators on cron toggles and the live queue size.
+					const mark = section === 'cron' ? (button.text.match(/^(✅|⛔) /u)?.[0] ?? '') : '';
+					const count = section === 'schedchan' && matched?.id === 'queue' ? (button.text.match(/ \([۰-۹0-9]+\)$/u)?.[0] ?? '') : '';
+					return [{ ...button, text: mark + override.label + count, ...(override.style ? { style: override.style } : {}) }];
+				}),
+			)
+			.filter((row) => row.length);
+		const visible = layout.custom.filter((button) => !button.hidden);
+		const role = visible.some((button) => BUTTON_DESTINATIONS[button.destination].minRole > Role.NORMAL) ? await roleOf() : Role.NORMAL;
+		for (const button of visible) {
+			const target = BUTTON_DESTINATIONS[button.destination];
+			if (role >= target.minRole)
+				rows.push([{ text: button.label, callback_data: target.callback, ...(button.style ? { style: button.style } : {}) }]);
+		}
+		return new InlineKeyboard(rows);
+	}
+
 	bot.use(async (ctx, next) => {
 		ctx.decorateSectionKeyboard = async (keyboard) => {
 			if (ctx.chat?.type !== 'private' && !isGroup(ctx)) return keyboard;
@@ -90,30 +128,9 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 			if (!section) return keyboard;
 			try {
 				const { layout } = await getButtonLayout(db, scope, section);
-				if (layout.revision === 0) return keyboard;
-				const rows = keyboard.inline_keyboard
-					.map((row) =>
-						row.flatMap((button) => {
-							const matched = 'callback_data' in button ? matchSectionButton(section, scope, button.callback_data) : undefined;
-							const override = matched && layout.builtIn[matched.id];
-							if (override?.hidden) return [];
-							if (!override?.label) return [override?.style ? { ...button, style: override.style } : button];
-							// Keep state indicators on cron toggles and the live queue size.
-							const mark = section === 'cron' ? (button.text.match(/^(✅|⛔) /u)?.[0] ?? '') : '';
-							const count = section === 'schedchan' && matched?.id === 'queue' ? (button.text.match(/ \([۰-۹0-9]+\)$/u)?.[0] ?? '') : '';
-							return [{ ...button, text: mark + override.label + count, ...(override.style ? { style: override.style } : {}) }];
-						}),
-					)
-					.filter((row) => row.length);
-				const visible = layout.custom.filter((button) => !button.hidden);
-				const needsRole = visible.some((button) => BUTTON_DESTINATIONS[button.destination].minRole > Role.NORMAL);
-				const role = needsRole && ctx.from ? (ctx.userRole ?? (await users.getEffectiveRole(ctx.from.id, env))) : Role.NORMAL;
-				for (const button of visible) {
-					const target = BUTTON_DESTINATIONS[button.destination];
-					if (role >= target.minRole)
-						rows.push([{ text: button.label, callback_data: target.callback, ...(button.style ? { style: button.style } : {}) }]);
-				}
-				return new InlineKeyboard(rows);
+				return await applyLayout(keyboard, scope, section, layout, async () =>
+					ctx.from ? (ctx.userRole ?? (await users.getEffectiveRole(ctx.from.id, env))) : Role.NORMAL,
+				);
 			} catch {
 				// A temporary settings read failure must not strand users without navigation.
 				return keyboard;
@@ -129,22 +146,50 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 	};
 
 	async function root(ctx: Context) {
-		const kb = new InlineKeyboard().text(SCOPE_LABELS.p, `${ROOT}:p`).text(SCOPE_LABELS.g, `${ROOT}:g`).row().text('🏠 منوی اصلی', 'm:h');
+		const kb = new InlineKeyboard()
+			.text(SCOPE_LABELS.p, `${ROOT}:p`)
+			.text(SCOPE_LABELS.g, `${ROOT}:g`)
+			.row()
+			.text(EXIT_BUTTON, `${ROOT}:e`);
 		await renderScreen(ctx, '🎛 <b>مدیریت دکمه‌ها</b>\n\nچیدمان کدام محیط را می‌خواهید تغییر دهید؟', kb);
 	}
 
-	async function sections(ctx: Context, scope: ButtonScope) {
-		const kb = new InlineKeyboard();
-		Object.entries(BUTTON_SECTIONS).forEach(([section, config], index) => {
-			if (index > 0 && index % 2 === 0) kb.row();
-			kb.text(config.label, `${ROOT}:s:${scope}:${section}`);
-		});
-		kb.row().text('« انتخاب محیط', ROOT);
+	async function preview(ctx: Context, scope: ButtonScope, section: ButtonSection) {
+		const { layout } = await getButtonLayout(db, scope, section);
+		const template = layoutTemplate(scope, section);
+		const customized = await applyLayout(template, scope, section, layout, async () => Role.FOUNDER);
+		const help =
+			section === 'home'
+				? '\n\nمثل منوی شدو به بخش دلخواه بروید و «تغییر دکمه» را بزنید. این پیش‌نمایش نمونه است؛ بعضی دکمه‌ها بسته به نقش یا تنظیمات در منوی واقعی دیده نمی‌شوند.' +
+					(scope === 'g'
+						? '\nتغییرها روی منوهای تازهٔ همهٔ گروه‌ها اعمال می‌شوند.'
+						: '\nتغییرها روی منوهای تازهٔ همهٔ چت‌های خصوصی اعمال می‌شوند.')
+				: '\n\nبرای ویرایش دکمه‌های همین بخش، «تغییر دکمه» را بزنید.';
 		await renderScreen(
 			ctx,
-			`🎛 <b>مدیریت دکمه‌ها: ${SCOPE_LABELS[scope]}</b>\n\nیک بخش را انتخاب کنید. تغییر فقط در منوهای تازهٔ ${scope === 'g' ? 'همهٔ گروه‌ها' : 'همهٔ چت‌های خصوصی'} اعمال می‌شود.`,
-			kb,
+			`🎛 <b>حالت ویرایش دکمه‌ها</b>\n${SCOPE_LABELS[scope]} › <b>${BUTTON_SECTIONS[section].label}</b>${help}`,
+			layoutPreviewKeyboard(scope, section, template, customized, layout.builtIn),
 		);
+	}
+
+	async function exit(ctx: Context) {
+		const menuMessageId = ctx.callbackQuery?.message?.message_id;
+		if (menuMessageId && ctx.from && ctx.chat) {
+			if (isGroup(ctx)) {
+				await cancelGroupButtonPrompt(
+					db,
+					{ botId: ctx.me.id, chatId: ctx.chat.id, threadId: groupThread(ctx), messageId: menuMessageId },
+					ctx.from.id,
+				);
+			} else {
+				const key = promptKey(ctx.from.id);
+				const raw = await getSetting(db, key);
+				if (raw && readPrompt(raw)?.menuMessageId === menuMessageId) await consumeSetting(db, key, raw);
+			}
+		}
+		if (isGroup(ctx)) return renderGroupHome(ctx);
+		const role = ctx.userRole ?? Role.NORMAL;
+		return renderScreen(ctx, homeText(role), homeKeyboard(role));
 	}
 
 	function entries(scope: ButtonScope, section: ButtonSection, layout: Awaited<ReturnType<typeof getButtonLayout>>['layout']) {
@@ -160,7 +205,15 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		];
 	}
 
-	async function sectionView(ctx: Context, scope: ButtonScope, section: ButtonSection, hidden = false, notice = '', requestedPage = 0) {
+	async function sectionView(
+		ctx: Context,
+		scope: ButtonScope,
+		section: ButtonSection,
+		hidden = false,
+		notice = '',
+		requestedPage = 0,
+		menuMessageId?: number,
+	) {
 		const { layout } = await getButtonLayout(db, scope, section);
 		const kb = new InlineKeyboard();
 		const matching = entries(scope, section, layout).filter((button) => button.hidden === hidden);
@@ -179,12 +232,13 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		if (lastPage > 0) kb.row();
 		if (!hidden && canAddCustomButton(layout)) kb.text('➕ افزودن دکمه', `${ROOT}:d:${scope}:${section}:${layout.revision}:new`).row();
 		kb.text(hidden ? '👁 دکمه‌های نمایان' : '🙈 دکمه‌های پنهان', `${ROOT}:${hidden ? 's' : 'h'}:${scope}:${section}`).row();
-		kb.text('« انتخاب بخش', `${ROOT}:${scope}`);
+		kb.text('« بازگشت به بخش', previewCallback(scope, section)).text(EXIT_BUTTON, `${ROOT}:e`);
 		const heading = hidden ? 'دکمه‌های پنهان' : 'دکمه‌های نمایان';
 		await renderScreen(
 			ctx,
 			`${notice ? `${notice}\n\n` : ''}<b>${SCOPE_LABELS[scope]} • ${heading}: ${BUTTON_SECTIONS[section].label}</b>${matching.length ? '' : '\n\nدکمه‌ای در این فهرست نیست.'}`,
 			kb,
+			menuMessageId,
 		);
 	}
 
@@ -200,11 +254,11 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		}
 		kb.text('🎨 تغییر رنگ', `${ROOT}:c:${suffix}`).row();
 		kb.text(item.hidden ? '↩️ بازگرداندن' : '🙈 پنهان کردن', `${ROOT}:${item.hidden ? 'r' : 'x'}:${suffix}`).row();
-		kb.text('« بازگشت به فهرست', `${ROOT}:${item.hidden ? 'h' : 's'}:${scope}:${section}`);
+		kb.text('« بازگشت به فهرست', `${ROOT}:${item.hidden ? 'h' : 's'}:${scope}:${section}`).text(EXIT_BUTTON, `${ROOT}:e`);
 		const destination = item.destination ? `\nمقصد: ${BUTTON_DESTINATIONS[item.destination].label}` : '';
 		await renderScreen(
 			ctx,
-			`<b>${escapeHtml(item.label)}</b>\n${item.hidden ? 'پنهان' : 'نمایان'}${destination}\nرنگ: ${item.style ? STYLE_LABELS[item.style] : DEFAULT_STYLE}\nمحیط: ${SCOPE_LABELS[scope]}`,
+			`<b>${escapeHtml(item.label)}</b>\n${item.hidden ? 'پنهان' : 'نمایان'}${destination}\nرنگ: ${item.style ? STYLE_LABELS[item.style] : DEFAULT_STYLE}\n${SCOPE_LABELS[scope]} › ${BUTTON_SECTIONS[section].label}`,
 			kb,
 		);
 	}
@@ -219,8 +273,12 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 			kb.text(`${item.style === style ? '✓ ' : ''}${STYLE_LABELS[style]}`, `${ROOT}:y:${suffix}:${style}`).style(style);
 		}
 		kb.row().text(`${item.style ? '' : '✓ '}${DEFAULT_STYLE}`, `${ROOT}:y:${suffix}:default`);
-		kb.row().text('« بازگشت', `${ROOT}:b:${scope}:${section}:${id}`);
-		await renderScreen(ctx, `🎨 <b>${SCOPE_LABELS[scope]}</b>\n\nرنگ دکمهٔ «${escapeHtml(item.label)}» را انتخاب کنید.`, kb);
+		kb.row().text('« بازگشت', `${ROOT}:b:${scope}:${section}:${id}`).text(EXIT_BUTTON, `${ROOT}:e`);
+		await renderScreen(
+			ctx,
+			`🎨 <b>${SCOPE_LABELS[scope]} › ${BUTTON_SECTIONS[section].label}</b>\n\nرنگ دکمهٔ «${escapeHtml(item.label)}» را انتخاب کنید.`,
+			kb,
+		);
 	}
 
 	async function destinations(ctx: Context, scope: ButtonScope, section: ButtonSection, revision: number, id: string) {
@@ -233,8 +291,12 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 			if (index > 0 && index % 2 === 0) kb.row();
 			kb.text(item.label, `${ROOT}:t:${scope}:${section}:${revision}:${id}:${target}`);
 		});
-		kb.row().text('« بازگشت', `${ROOT}:s:${scope}:${section}`);
-		await renderScreen(ctx, `🔗 <b>${SCOPE_LABELS[scope]}</b>\n\nمقصد دکمه را از بین بخش‌های موجود ربات انتخاب کنید.`, kb);
+		kb.row().text('« بازگشت', `${ROOT}:s:${scope}:${section}`).text(EXIT_BUTTON, `${ROOT}:e`);
+		await renderScreen(
+			ctx,
+			`🔗 <b>${SCOPE_LABELS[scope]} › ${BUTTON_SECTIONS[section].label}</b>\n\nمقصد دکمه را از بین بخش‌های موجود ربات انتخاب کنید.`,
+			kb,
+		);
 	}
 
 	async function startLabel(ctx: Context, scope: ButtonScope, section: ButtonSection, revision: number, edit: Prompt['edit']) {
@@ -244,19 +306,20 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 				? canAddCustomButton(layout)
 				: entries(scope, section, layout).some((button) => button.id === edit.id && !button.hidden);
 		if (!valid || layout.revision !== revision) return sectionView(ctx, scope, section, false, 'فهرست را به‌روز کنید و دوباره تلاش کنید.');
+		const menuMessageId = ctx.callbackQuery?.message?.message_id;
 		await ctx.answerCallbackQuery();
 		if (isGroup(ctx))
 			return sendGroupInput(
 				ctx,
 				'button',
-				{ scope, section, revision, edit },
-				`${PROMPT_HEAD}\nمحیط: ${SCOPE_LABELS[scope]}\nنام دکمه را در پاسخ به همین پیام بفرستید (حداکثر ۴۰ نویسه، تا ۵ دقیقه). اطلاعات محرمانه نفرستید.`,
+				{ scope, section, revision, edit, menuMessageId },
+				`${PROMPT_HEAD}\n${SCOPE_LABELS[scope]} › ${BUTTON_SECTIONS[section].label}\nنام دکمه را در پاسخ به همین پیام بفرستید (حداکثر ۴۰ نویسه، تا ۵ دقیقه). اطلاعات محرمانه نفرستید.`,
 				PROMPT_TTL_MS,
 			);
 		const prompt = await replyTransient(
 			ctx,
 			db,
-			`${PROMPT_HEAD}\nمحیط: ${SCOPE_LABELS[scope]}\nنام دکمه را در پاسخ به همین پیام بفرستید (حداکثر ۴۰ نویسه، تا ۵ دقیقه).`,
+			`${PROMPT_HEAD}\n${SCOPE_LABELS[scope]} › ${BUTTON_SECTIONS[section].label}\nنام دکمه را در پاسخ به همین پیام بفرستید (حداکثر ۴۰ نویسه، تا ۵ دقیقه).`,
 			{
 				reply_markup: { force_reply: true },
 			},
@@ -266,6 +329,7 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 			promptKey(ctx.from!.id),
 			JSON.stringify({
 				messageId: prompt.message_id,
+				menuMessageId,
 				expiresAt: Date.now() + PROMPT_TTL_MS,
 				scope,
 				section,
@@ -275,7 +339,14 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		);
 	}
 
-	async function save(ctx: Context, scope: ButtonScope, section: ButtonSection, revision: number, edit: ButtonEdit) {
+	async function save(
+		ctx: Context,
+		scope: ButtonScope,
+		section: ButtonSection,
+		revision: number,
+		edit: ButtonEdit,
+		menuMessageId?: number,
+	) {
 		const status = await editButtonLayout(db, scope, section, revision, edit);
 		const notice =
 			status === 'saved'
@@ -284,14 +355,21 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 					? 'ظرفیت دکمه‌های این بخش پر است. برای بازگرداندن یک دکمهٔ سفارشی، اول یکی از دکمه‌های سفارشیِ نمایان را پنهان کنید.'
 					: 'تغییر ذخیره نشد. فهرست را به‌روز کنید و دوباره تلاش کنید.';
 		if (status === 'saved' && edit.type === 'style') return itemView(ctx, scope, section, edit.id);
-		return sectionView(ctx, scope, section, edit.type === 'visibility' && !edit.hidden, notice);
+		return sectionView(ctx, scope, section, edit.type === 'visibility' && !edit.hidden, notice, 0, menuMessageId);
 	}
 
 	bot.command('buttons', supportedChat, developer, root);
 	bot.callbackQuery(ROOT, supportedChat, developer, root);
 	bot.callbackQuery(/^bm:(p|g)$/, supportedChat, developer, async (ctx) => {
 		const scope = ctx.match[1];
-		if (isButtonScope(scope)) await sections(ctx, scope);
+		if (isButtonScope(scope)) await preview(ctx, scope, 'home');
+	});
+	bot.callbackQuery(`${ROOT}:e`, supportedChat, developer, exit);
+	bot.callbackQuery(`${ROOT}:i`, supportedChat, developer, (ctx) => toast(ctx, 'این گزینه در پیش‌نمایش اجرا نمی‌شود.'));
+	bot.callbackQuery(/^bm:v:(p|g):([a-z]+)$/, supportedChat, developer, async (ctx) => {
+		const [, scope, section] = ctx.match;
+		if (isButtonScope(scope) && section && isButtonSection(section)) await preview(ctx, scope, section);
+		else await toastAlert(ctx, 'بخش نامعتبر است.');
 	});
 	bot.callbackQuery(/^bm:(s|h):(p|g):([a-z]+)(?::(\d{1,2}))?$/, supportedChat, developer, async (ctx) => {
 		const [, list, scope, section, page] = ctx.match;
@@ -352,7 +430,7 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 				}
 				if (!validButtonLabel(label))
 					return void (await replyInContext(ctx, 'نام باید یک خط و حداکثر ۴۰ نویسه باشد. به درخواست اصلی پاسخ دهید.'));
-				if (await takeGroupInput(ctx, 'button')) await save(ctx, p.scope, p.section, p.revision, { ...p.edit, label });
+				if (await takeGroupInput(ctx, 'button')) await save(ctx, p.scope, p.section, p.revision, { ...p.edit, label }, p.menuMessageId);
 			});
 		}
 		if (
@@ -363,8 +441,10 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		)
 			return next();
 		return developer(ctx, async () => {
-			const p = readPrompt(await getSetting(db, promptKey(ctx.from.id)), reply.message_id);
-			if (!p) {
+			const key = promptKey(ctx.from.id);
+			const raw = await getSetting(db, key);
+			const p = readPrompt(raw, reply.message_id);
+			if (!raw || !p) {
 				await replyTransient(ctx, db, 'این درخواست منقضی شده است؛ دوباره از /buttons شروع کنید.');
 				return;
 			}
@@ -373,7 +453,7 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 				await replyTransient(ctx, db, 'نام باید یک خط و حداکثر ۴۰ نویسه باشد. دوباره به پیام درخواست نام پاسخ دهید.');
 				return;
 			}
-			await save(ctx, p.scope, p.section, p.revision, { ...p.edit, label });
+			if (await consumeSetting(db, key, raw)) await save(ctx, p.scope, p.section, p.revision, { ...p.edit, label }, p.menuMessageId);
 		});
 	});
 }
