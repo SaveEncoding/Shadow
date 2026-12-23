@@ -1,4 +1,5 @@
 import { InlineKeyboard } from 'grammy';
+import type { InlineKeyboardButton } from 'grammy/types';
 import { DEFAULT_CRON_NOTIFY_STATE } from '../../core/settings/cronNotify.js';
 import { Role } from '../constants/roles.js';
 import { matchSectionButton, sectionKeyboard, type ButtonScope, type ButtonSection } from './buttonSections.js';
@@ -52,7 +53,7 @@ export function layoutTemplate(scope: ButtonScope, section: ButtonSection): Inli
 		case 'settings':
 			return settingsKeyboard();
 		case 'help':
-			return scope === 'g' ? sectionKeyboard('help').text('🏠 منوی گروه', 'g:home') : helpKeyboard();
+			return scope === 'g' ? sectionKeyboard('help').text('🏠 منوی گروه', 'g:home').danger() : helpKeyboard();
 		case 'support':
 			return supportKeyboard();
 		case 'admin':
@@ -60,17 +61,20 @@ export function layoutTemplate(scope: ButtonScope, section: ButtonSection): Inli
 		case 'roles':
 			return sectionKeyboard('roles')
 				.text('📋 لیست ادمین‌ها/VIP', 'admin:list_privileged')
+				.primary()
 				.row()
 				.text('« پنل مدیریت', 'm:ad')
-				.text('🏠 منوی اصلی', 'm:h');
+				.danger()
+				.text('🏠 منوی اصلی', 'm:h')
+				.danger();
 		case 'users':
-			return sectionKeyboard('users').text('« بازگشت', 'm:ad').text('🏠 منوی اصلی', 'm:h');
+			return sectionKeyboard('users').text('« بازگشت', 'm:ad').danger().text('🏠 منوی اصلی', 'm:h').danger();
 		case 'cron':
 			return cronNotifyKeyboard(DEFAULT_CRON_NOTIFY_STATE);
 		case 'schedule':
 			return schedulerHomeKeyboard([{ id: SAMPLE_CHANNEL.channel_id, title: SAMPLE_CHANNEL.title, pending: 0 }]);
 		case 'schedhelp':
-			return sectionKeyboard('schedhelp').text('🔙 بازگشت', 'ps:h').text('🏠 منو', 'm:h');
+			return sectionKeyboard('schedhelp').text('🔙 بازگشت', 'ps:h').danger().text('🏠 منو', 'm:h').danger();
 		case 'schedchan':
 			return channelScheduleKeyboard({
 				channelId: SAMPLE_CHANNEL.channel_id,
@@ -86,7 +90,7 @@ export function layoutTemplate(scope: ButtonScope, section: ButtonSection): Inli
 		case 'chess':
 			return chessHomeKeyboard({ hasActiveGame: true, group: scope === 'g', groupStats: true });
 		case 'chessstats':
-			return sectionKeyboard('chessstats').text('🔙 بازگشت', 'cg:h');
+			return sectionKeyboard('chessstats').text('🔙 بازگشت', 'cg:h').danger();
 	}
 }
 
@@ -123,7 +127,7 @@ export function layoutPreviewKeyboard(
 	section: ButtonSection,
 	template: InlineKeyboard,
 	customized: InlineKeyboard,
-	builtIn: Readonly<Record<string, { hidden?: boolean; label?: string }>>,
+	builtIn: Readonly<Record<string, { hidden?: boolean; label?: string; style?: InlineKeyboardButton['style'] }>>,
 ): InlineKeyboard {
 	const linked = new Set<ButtonSection>();
 	const kb = new InlineKeyboard(
@@ -144,12 +148,14 @@ export function layoutPreviewKeyboard(
 		const target = routes.get(button.callback_data);
 		const item = matchSectionButton(section, scope, button.callback_data);
 		if (!target || linked.has(target) || !item || !builtIn[item.id]?.hidden) continue;
-		kb.row().text(`🙈 ${builtIn[item.id]?.label ?? button.text} (مسیر پنهان)`, previewCallback(scope, target));
+		kb.row()
+			.text(`🙈 ${builtIn[item.id]?.label ?? button.text} (مسیر پنهان)`, previewCallback(scope, target))
+			.style(builtIn[item.id]?.style ?? button.style);
 		linked.add(target);
 	}
 	// Group support is a valid shortcut destination, but not on the default group home.
 	if (scope === 'g' && section === 'help' && !linked.has('support'))
-		kb.row().text('📞 پشتیبانی (مقصد میان‌بر)', previewCallback(scope, 'support'));
-	if (section === 'home') kb.row().text('« انتخاب محیط', 'bm');
-	return kb.row().text('تغییر دکمه', `bm:s:${scope}:${section}`).text(EXIT_BUTTON, 'bm:e');
+		kb.row().text('📞 پشتیبانی (مقصد میان‌بر)', previewCallback(scope, 'support')).primary();
+	if (section === 'home') kb.row().text('« انتخاب محیط', 'bm').danger();
+	return kb.row().text('تغییر دکمه', `bm:s:${scope}:${section}`).success().text(EXIT_BUTTON, 'bm:e').danger();
 }

@@ -1,4 +1,5 @@
 import { InlineKeyboard } from 'grammy';
+import type { InlineKeyboardButton } from 'grammy/types';
 import { Role } from '../constants/roles.js';
 
 interface SectionButton {
@@ -129,38 +130,40 @@ export type ButtonScope = 'p' | 'g';
 
 export const isButtonScope = (value: unknown): value is ButtonScope => value === 'p' || value === 'g';
 
+type DefaultStyle = NonNullable<InlineKeyboardButton['style']>;
+
 export const GROUP_HOME_BUTTONS = {
-	chess: { label: '♟ شطرنج', callback: 'cg:h' },
-	echo: { label: '🔁 بازگویی متن', callback: 'g:echo' },
-	help: { label: 'ℹ️ راهنمای گروه', callback: 'g:help' },
-	channels: { label: '📋 کانال‌های من', callback: 'm:l' },
-	add: { label: '➕ ثبت کانال', callback: 'm:a' },
-	schedule: { label: '📅 زمان‌بندی و پیش‌نویس‌ها', callback: 'ps:h' },
-	stats: { label: '📈 آمار', callback: 'm:st' },
-	settings: { label: '⚙️ تنظیمات', callback: 'm:se' },
-	admin: { label: '🛡 پنل مدیریت', callback: 'm:ad' },
-};
+	chess: { label: '♟ شطرنج', callback: 'cg:h', defaultStyle: 'success' },
+	echo: { label: '🔁 بازگویی متن', callback: 'g:echo', defaultStyle: 'success' },
+	help: { label: 'ℹ️ راهنمای گروه', callback: 'g:help', defaultStyle: 'primary' },
+	channels: { label: '📋 کانال‌های من', callback: 'm:l', defaultStyle: 'primary' },
+	add: { label: '➕ ثبت کانال', callback: 'm:a', defaultStyle: 'success' },
+	schedule: { label: '📅 زمان‌بندی و پیش‌نویس‌ها', callback: 'ps:h', defaultStyle: 'success' },
+	stats: { label: '📈 آمار', callback: 'm:st', defaultStyle: 'primary' },
+	settings: { label: '⚙️ تنظیمات', callback: 'm:se', defaultStyle: 'success' },
+	admin: { label: '🛡 پنل مدیریت', callback: 'm:ad', defaultStyle: 'success' },
+} satisfies Record<string, { label: string; callback: string; defaultStyle: DefaultStyle }>;
 const groupHomeSectionButtons = Object.entries(GROUP_HOME_BUTTONS).map(([id, button]) => ({ id, ...button }));
 
 // Static navigational destinations only: do not accept raw callback data,
 // external URLs, or object IDs. Destination handlers still check permissions.
 export const BUTTON_DESTINATIONS = {
-	home: { label: BUTTON_SECTIONS.home.label, callback: 'm:h', minRole: Role.NORMAL },
-	add: { label: BUTTON_SECTIONS.add.label, callback: 'm:a', minRole: Role.NORMAL },
-	channels: { label: BUTTON_SECTIONS.channels.label, callback: 'm:l', minRole: Role.NORMAL },
-	stats: { label: BUTTON_SECTIONS.stats.label, callback: 'm:st', minRole: Role.NORMAL },
-	settings: { label: BUTTON_SECTIONS.settings.label, callback: 'm:se', minRole: Role.NORMAL },
-	help: { label: BUTTON_SECTIONS.help.label, callback: 'm:hp', minRole: Role.NORMAL },
-	support: { label: BUTTON_SECTIONS.support.label, callback: 'm:sp', minRole: Role.NORMAL },
-	schedule: { label: BUTTON_SECTIONS.schedule.label, callback: 'ps:h', minRole: Role.NORMAL },
-	schedhelp: { label: BUTTON_SECTIONS.schedhelp.label, callback: 'ps:help', minRole: Role.NORMAL },
-	chess: { label: BUTTON_SECTIONS.chess.label, callback: 'cg:h', minRole: Role.NORMAL },
-	chessstats: { label: BUTTON_SECTIONS.chessstats.label, callback: 'cg:stats', minRole: Role.NORMAL },
-	admin: { label: BUTTON_SECTIONS.admin.label, callback: 'm:ad', minRole: Role.EXEC_ADMIN },
-	users: { label: BUTTON_SECTIONS.users.label, callback: 'admin:list_privileged', minRole: Role.EXEC_ADMIN },
-	cron: { label: BUTTON_SECTIONS.cron.label, callback: 'admin:cron', minRole: Role.EXEC_ADMIN },
-	roles: { label: BUTTON_SECTIONS.roles.label, callback: 'admin:roles', minRole: Role.FOUNDER },
-};
+	home: { label: BUTTON_SECTIONS.home.label, callback: 'm:h', defaultStyle: 'danger', minRole: Role.NORMAL },
+	add: { label: BUTTON_SECTIONS.add.label, callback: 'm:a', defaultStyle: 'success', minRole: Role.NORMAL },
+	channels: { label: BUTTON_SECTIONS.channels.label, callback: 'm:l', defaultStyle: 'primary', minRole: Role.NORMAL },
+	stats: { label: BUTTON_SECTIONS.stats.label, callback: 'm:st', defaultStyle: 'primary', minRole: Role.NORMAL },
+	settings: { label: BUTTON_SECTIONS.settings.label, callback: 'm:se', defaultStyle: 'success', minRole: Role.NORMAL },
+	help: { label: BUTTON_SECTIONS.help.label, callback: 'm:hp', defaultStyle: 'primary', minRole: Role.NORMAL },
+	support: { label: BUTTON_SECTIONS.support.label, callback: 'm:sp', defaultStyle: 'primary', minRole: Role.NORMAL },
+	schedule: { label: BUTTON_SECTIONS.schedule.label, callback: 'ps:h', defaultStyle: 'success', minRole: Role.NORMAL },
+	schedhelp: { label: BUTTON_SECTIONS.schedhelp.label, callback: 'ps:help', defaultStyle: 'primary', minRole: Role.NORMAL },
+	chess: { label: BUTTON_SECTIONS.chess.label, callback: 'cg:h', defaultStyle: 'success', minRole: Role.NORMAL },
+	chessstats: { label: BUTTON_SECTIONS.chessstats.label, callback: 'cg:stats', defaultStyle: 'primary', minRole: Role.NORMAL },
+	admin: { label: BUTTON_SECTIONS.admin.label, callback: 'm:ad', defaultStyle: 'success', minRole: Role.EXEC_ADMIN },
+	users: { label: BUTTON_SECTIONS.users.label, callback: 'admin:list_privileged', defaultStyle: 'primary', minRole: Role.EXEC_ADMIN },
+	cron: { label: BUTTON_SECTIONS.cron.label, callback: 'admin:cron', defaultStyle: 'success', minRole: Role.EXEC_ADMIN },
+	roles: { label: BUTTON_SECTIONS.roles.label, callback: 'admin:roles', defaultStyle: 'success', minRole: Role.FOUNDER },
+} satisfies Record<string, { label: string; callback: string; minRole: number; defaultStyle: DefaultStyle }>;
 
 export type ButtonDestination = keyof typeof BUTTON_DESTINATIONS;
 

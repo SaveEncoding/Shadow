@@ -16,7 +16,10 @@ export function groupVisibilityKeyboard(visibility: GroupVisibility): InlineKeyb
 	const keyboard = new InlineKeyboard();
 	for (const feature of GROUP_FEATURES) {
 		const visible = visibility[feature];
-		keyboard.text(`${visible ? '✅ روشن' : '⛔ خاموش'}: ${LABELS[feature]}`, `admin:groups:set:${feature}:${visible ? '0' : '1'}`).row();
+		keyboard
+			.text(`${visible ? '✅ روشن' : '⛔ خاموش'}: ${LABELS[feature]}`, `admin:groups:set:${feature}:${visible ? '0' : '1'}`)
+			.style(visible ? 'danger' : 'success')
+			.row();
 	}
-	return keyboard.text('« پنل مدیریت', 'm:ad').text('🏠 منوی اصلی', 'm:h');
+	return keyboard.text('« پنل مدیریت', 'm:ad').danger().text('🏠 منوی اصلی', 'm:h').danger();
 }

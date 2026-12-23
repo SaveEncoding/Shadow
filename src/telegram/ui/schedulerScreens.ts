@@ -85,9 +85,9 @@ export function schedulerHomeKeyboard(channels: Array<{ id: number; title: strin
 	const kb = sectionKeyboard('schedule');
 	for (const ch of channels) {
 		const label = ch.pending > 0 ? `📅 ${ch.title} (${toPersianDigits(ch.pending)})` : `📅 ${ch.title}`;
-		kb.text(label.slice(0, 60), `ps:c:${ch.id}`).row();
+		kb.text(label.slice(0, 60), `ps:c:${ch.id}`).primary().row();
 	}
-	kb.text('ℹ️ راهنما', 'ps:help').row().text('🏠 منوی اصلی', 'm:h');
+	kb.text('ℹ️ راهنما', 'ps:help').primary().row().text('🏠 منوی اصلی', 'm:h').danger();
 	return kb;
 }
 
@@ -153,23 +153,32 @@ export function channelScheduleKeyboard(model: ChannelScheduleModel): InlineKeyb
 
 	model.rules.forEach((rule, index) => {
 		kb.text(`⏱ تأخیر #${toPersianDigits(index + 1)}`, `ps:dp:r${rule.sourceChannelId}`)
+			.success()
 			.text(rule.enabled ? '⏸ خاموش' : '▶️ روشن', `ps:tog:${rule.sourceChannelId}`)
+			.style(rule.enabled ? 'danger' : 'success')
 			.text('🗑 حذف', `ps:rdel:${rule.sourceChannelId}`)
+			.danger()
 			.row();
 	});
 
 	kb.text('➕ افزودن منبع (بات ادمین)', `ps:src:${model.channelId}`)
+		.success()
 		.row()
-		.text('🌐 کانال عمومی (بدون عضویت)', `ps:pubsrc:${model.channelId}`);
+		.text('🌐 کانال عمومی (بدون عضویت)', `ps:pubsrc:${model.channelId}`)
+		.success();
 	// دکمه‌ی X فقط وقتی نمایش داده می‌شود که فیچر روشن باشد (پیش‌فرض: تعلیق)
-	if (model.xSources === true) kb.text('🐦 حساب X', `ps:xsrc:${model.channelId}`);
+	if (model.xSources === true) kb.text('🐦 حساب X', `ps:xsrc:${model.channelId}`).success();
 	kb.row()
 		.text('📥 کپی دستی', `ps:man:${model.channelId}`)
+		.success()
 		.row()
 		.text(`📋 صف (${toPersianDigits(model.pending)})`, `ps:q:${model.channelId}`)
+		.primary()
 		.row()
 		.text('🔙 کانال‌ها', 'ps:h')
-		.text('🏠 منو', 'm:h');
+		.danger()
+		.text('🏠 منو', 'm:h')
+		.danger();
 	return kb;
 }
 
@@ -197,15 +206,19 @@ export function customDelayPromptText(label: string): string {
 export function addSourceKeyboard(channelId: number): InlineKeyboard {
 	const kb = new InlineKeyboard();
 	for (const minutes of [15, 30, 60]) {
-		kb.text(`⏱ ${formatDelay(minutes)}`, `ps:sd:${channelId}:${minutes}`);
+		kb.text(`⏱ ${formatDelay(minutes)}`, `ps:sd:${channelId}:${minutes}`).success();
 	}
 	kb.row()
 		.text('۲ روز', `ps:sd:${channelId}:2880`)
+		.success()
 		.text('۷ روز', `ps:sd:${channelId}:10080`)
+		.success()
 		.row()
 		.text(CUSTOM_DELAY_HEADING, `ps:dc:s${channelId}`)
+		.success()
 		.row()
-		.text('🔙 بازگشت', `ps:c:${channelId}`);
+		.text('🔙 بازگشت', `ps:c:${channelId}`)
+		.danger();
 	return kb;
 }
 
@@ -233,7 +246,7 @@ export function manualCaptureText(targetTitle: string, delayMinutes: number): st
 }
 
 export function manualCaptureKeyboard(channelId: number): InlineKeyboard {
-	return new InlineKeyboard().text('🔙 بازگشت', `ps:c:${channelId}`);
+	return new InlineKeyboard().text('🔙 بازگشت', `ps:c:${channelId}`).danger();
 }
 
 // ─────────────────── کانال عمومی (بدون عضویت بات) ───────────────────
@@ -259,7 +272,7 @@ export function publicSourceText(targetTitle: string): string {
 }
 
 export function publicSourceKeyboard(channelId: number): InlineKeyboard {
-	return new InlineKeyboard().text('🔙 بازگشت', `ps:c:${channelId}`);
+	return new InlineKeyboard().text('🔙 بازگشت', `ps:c:${channelId}`).danger();
 }
 
 export function publicSourceAddedText(sourceTitle: string, targetTitle: string, delayMinutes: number): string {
@@ -293,7 +306,7 @@ export function xSourceText(targetTitle: string): string {
 }
 
 export function xSourceKeyboard(channelId: number): InlineKeyboard {
-	return new InlineKeyboard().text('🔙 بازگشت', `ps:c:${channelId}`);
+	return new InlineKeyboard().text('🔙 بازگشت', `ps:c:${channelId}`).danger();
 }
 
 export function xSourceAddedText(handle: string, targetTitle: string, delayMinutes: number): string {
@@ -330,12 +343,12 @@ export function delayPickerText(scopeKind: 'rule' | 'post', currentMinutes: numb
 export function delayPickerKeyboard(scope: string, scopeKind: 'rule' | 'post'): InlineKeyboard {
 	const kb = new InlineKeyboard();
 	DELAY_PRESETS.forEach((preset, index) => {
-		kb.text(preset.label, `ps:ds:${scope}:${preset.minutes}`);
+		kb.text(preset.label, `ps:ds:${scope}:${preset.minutes}`).success();
 		if (index % 2 === 1) kb.row();
 	});
 	if (DELAY_PRESETS.length % 2 === 1) kb.row();
-	kb.text(CUSTOM_DELAY_HEADING, `ps:dc:${scope}`).row();
-	kb.text('🔙 بازگشت', scopeKind === 'rule' ? 'ps:h' : `ps:p:${scope.slice(1)}`);
+	kb.text(CUSTOM_DELAY_HEADING, `ps:dc:${scope}`).success().row();
+	kb.text('🔙 بازگشت', scopeKind === 'rule' ? 'ps:h' : `ps:p:${scope.slice(1)}`).danger();
 	return kb;
 }
 
@@ -363,9 +376,9 @@ export function queueKeyboard(posts: QueuePost[], channelId: number): InlineKeyb
 	const kb = sectionKeyboard('queue');
 	for (const post of posts) {
 		const snippet = previewSnippet(post.items.map((i) => i.text ?? '').join(' '), 24) || kindLabel(post.items[0]?.kind ?? 'text');
-		kb.text(`🔎 ${snippet}`.slice(0, 58), `ps:p:${post.id}`).row();
+		kb.text(`🔎 ${snippet}`.slice(0, 58), `ps:p:${post.id}`).primary().row();
 	}
-	kb.text('🔙 بازگشت', `ps:c:${channelId}`);
+	kb.text('🔙 بازگشت', `ps:c:${channelId}`).danger();
 	return kb;
 }
 
@@ -416,17 +429,17 @@ export function postDetailKeyboard(post: QueuePost, now: number): InlineKeyboard
 	if (active) {
 		const uncertain = post.lastError === UNCERTAIN_PUBLISH_ERROR;
 		const collecting = post.mediaGroupId !== null && (post.status === 'collecting' || (post.finalizeAt !== null && post.finalizeAt > now));
-		if (!uncertain && !collecting) kb.text('✅ انتشار الان', `ps:pub:${post.id}`).row();
+		if (!uncertain && !collecting) kb.text('✅ انتشار الان', `ps:pub:${post.id}`).success().row();
 		const hasText = post.items.some((item) => (item.text ?? '').length > 0 || item.kind === 'text');
 		if (hasText) {
-			kb.text('✏️ ویرایش متن', `ps:txt:${post.id}`).row();
+			kb.text('✏️ ویرایش متن', `ps:txt:${post.id}`).success().row();
 		}
-		if (!uncertain && !collecting) kb.text('⏰ تغییر زمان', `ps:dp:p${post.id}`);
-		kb.text('🗑 انصراف', `ps:del:${post.id}`).row();
+		if (!uncertain && !collecting) kb.text('⏰ تغییر زمان', `ps:dp:p${post.id}`).success();
+		kb.text('🗑 انصراف', `ps:del:${post.id}`).danger().row();
 	}
 
-	kb.text('👁 پیش‌نمایش اصل پست', `ps:view:${post.id}`).row();
-	kb.text('🔙 صف', `ps:q:${post.targetChannelId}`).text('🏠 منو', 'm:h');
+	kb.text('👁 پیش‌نمایش اصل پست', `ps:view:${post.id}`).primary().row();
+	kb.text('🔙 صف', `ps:q:${post.targetChannelId}`).danger().text('🏠 منو', 'm:h').danger();
 	return kb;
 }
 
@@ -441,7 +454,7 @@ export function awaitingEditText(field: 'text' | 'caption', currentText: string 
 }
 
 export function awaitingEditKeyboard(postId: number): InlineKeyboard {
-	return new InlineKeyboard().text('✖️ انصراف', `ps:txtcancel:${postId}`);
+	return new InlineKeyboard().text('✖️ انصراف', `ps:txtcancel:${postId}`).danger();
 }
 
 // ─────────────────────────── اعلان‌ها ───────────────────────────
@@ -534,7 +547,7 @@ export function failedNotificationText(
 }
 
 export function cancellingKeyboard(): InlineKeyboard {
-	return new InlineKeyboard().text('🏠 منو', 'm:h');
+	return new InlineKeyboard().text('🏠 منو', 'm:h').danger();
 }
 
 export function helpText(xSources = false): string {
