@@ -1,0 +1,3 @@
+aiohttp==3.14.5
+Telethon==1.45.0
+multidict==6.7.1
