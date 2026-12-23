@@ -45,3 +45,19 @@ jobs:
 
       - name: Tests
         run: npm run test:run
+
+  reader-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: services/mtproto-reader
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: services/mtproto-reader/requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest -v test_reader
