@@ -4,6 +4,7 @@ import { handleWebsiteUpdate } from './website/main-web.js';
 import { runScheduledCleanup } from './telegram/scheduled.js';
 import { refreshChannelAdmins } from './telegram/channelAdminSync.js';
 import { removeIdleKeyboards } from './telegram/services/idleKeyboards.js';
+import { removeTransientReplies } from './telegram/services/transientReplies.js';
 import { publishDuePosts } from './telegram/publishQueue.js';
 import type { Env } from './types.js';
 
@@ -54,6 +55,12 @@ const worker: ExportedHandler<Env> = {
 		}
 
 		if (event.cron === PUBLISH_QUEUE_CRON) {
+			ctx.waitUntil(
+				removeTransientReplies(env).catch((err) => {
+					// Do not generate a Telegram notice when chat cleanup itself fails.
+					console.error('[cron] transient reply cleanup failed:', err);
+				}),
+			);
 			ctx.waitUntil(
 				removeIdleKeyboards(env).catch(async (err) => {
 					console.error('[cron] idle keyboard cleanup failed:', err);
