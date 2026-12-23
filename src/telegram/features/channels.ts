@@ -1,3 +1,4 @@
+import { replyInContext, isGroup, takeGroupInput } from '../services/groupInteractions.js';
 import type { Bot, Context } from 'grammy';
 import { registerChannel } from '../db/channels.js';
 import { maybeOfferSuffixApply } from './channelSuffix.js';
@@ -29,6 +30,25 @@ export function getForwardedChannel(message: Message | null | undefined): Chat |
 		return null;
 	}
 	return origin.chat;
+}
+
+/** Resolve a typed channel reference when the Telegram client cannot forward as a reply. */
+export async function getGroupChannelReference(ctx: Context): Promise<Chat | null> {
+	const forwarded = getForwardedChannel(ctx.message);
+	if (forwarded) return forwarded;
+	const raw = ctx.message?.text?.trim() ?? '';
+	const target = /^@[A-Za-z0-9_]{5,32}$/.test(raw)
+		? raw
+		: /^-100\d{4,13}$/.test(raw) && Number.isSafeInteger(Number(raw))
+			? Number(raw)
+			: null;
+	if (target === null) return null;
+	try {
+		const chat = await ctx.api.getChat(target);
+		return chat.type === 'channel' ? chat : null;
+	} catch {
+		return null;
+	}
 }
 
 /** Does the assigned membership status indicate channel ownership or admin rights? */
@@ -82,7 +102,7 @@ export function describeNonOwnerStatus(memberStatus: string): string {
 }
 
 /**
- * Registering a channel by forwarding a post from that channel, after verifying that  
+ * Registers a channel from a forward or a group reply with its channel reference, after verifying that
  * the user is indeed the admin/owner of that channel.
  */
 export function channelsFeature(bot: Bot, env: Pick<Env, 'my_database' | 'TELEGRAM_TOKEN'>): void {
@@ -90,7 +110,15 @@ export function channelsFeature(bot: Bot, env: Pick<Env, 'my_database' | 'TELEGR
 
 	// This handler must be registered in `FEATURES` before `echo`; for messages that are not channel forwards (in a private chat), `next()` is called so that `echo` can process them as well.
 	bot.on('message', async (ctx, next) => {
-		const channel = getChannelToRegister(ctx.chat?.type, ctx.message);
+		const group = isGroup(ctx);
+		if (group && ctx.groupInput?.kind !== 'registration') return next();
+		if (group && /^\/cancel(?:@\w+)?$/i.test(ctx.message.text ?? '')) {
+			if (await takeGroupInput(ctx, 'registration')) await replyInContext(ctx, 'ثبت کانال لغو شد.');
+			return;
+		}
+		const channel = group ? await getGroupChannelReference(ctx) : getChannelToRegister(ctx.chat?.type, ctx.message);
+		if (group && !channel)
+			return replyInContext(ctx, 'در پاسخ به پیام درخواست، پستی از کانال، نام کاربری عمومی یا شناسهٔ عددی کانال را بفرستید.');
 		if (!channel) {
 			return next();
 		}
@@ -100,13 +128,14 @@ export function channelsFeature(bot: Bot, env: Pick<Env, 'my_database' | 'TELEGR
 			member = await ctx.api.getChatMember(channel.id, ctx.from.id);
 		} catch (err) {
 			console.error('[channelsFeature] getChatMember failed:', err);
-			return ctx.reply(describeChannelAccessError(err));
+			return replyInContext(ctx, describeChannelAccessError(err));
 		}
 
 		if (!isChannelOwner(member.status)) {
-			return ctx.reply(describeNonOwnerStatus(member.status));
+			return replyInContext(ctx, describeNonOwnerStatus(member.status));
 		}
 
+		if (group && !(await takeGroupInput(ctx, 'registration'))) return;
 		const isOwner = member.status === 'creator';
 		const { isNewChannel } = await registerChannel(
 			env.my_database,
@@ -120,9 +149,12 @@ export function channelsFeature(bot: Bot, env: Pick<Env, 'my_database' | 'TELEGR
 		);
 
 		if (isNewChannel) {
-			await ctx.reply(`✅ کانال «${channel.title}» با موفقیت ثبت شد.`);
+			await replyInContext(ctx, `✅ کانال «${channel.title}» با موفقیت ثبت شد.`);
 		} else {
-			await ctx.reply(`✅ این کانال قبلاً توسط یکی دیگه از ادمین‌ها ثبت شده بود؛ شما هم به لیست ادمین‌های «${channel.title}» اضافه شدید.`);
+			await replyInContext(
+				ctx,
+				`✅ این کانال قبلاً توسط یکی دیگه از ادمین‌ها ثبت شده بود؛ شما هم به لیست ادمین‌های «${channel.title}» اضافه شدید.`,
+			);
 		}
 
 		// If an official suffix is configured, offer one-tap apply on this forwarded post.

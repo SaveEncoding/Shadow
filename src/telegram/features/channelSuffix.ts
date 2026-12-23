@@ -1,3 +1,4 @@
+import { replyInContext, isGroup } from '../services/groupInteractions.js';
 import { InlineKeyboard, type Bot, type Context } from 'grammy';
 import type { Env } from '../../types.js';
 import { escapeHtml } from '../../core/text/escape.js';
@@ -58,8 +59,8 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 	// /setsuffix <channel_id> clear  → remove suffix
 	bot.command('setsuffix', async (ctx) => {
 		const fromId = ctx.from?.id;
-		if (!fromId || ctx.chat?.type !== 'private') {
-			return ctx.reply('این دستور را در چت خصوصی با بات بزنید.');
+		if (!fromId || (ctx.chat?.type !== 'private' && !(isGroup(ctx) && ctx.groupManager))) {
+			return replyInContext(ctx, 'این دستور را در چت خصوصی با بات بزنید.');
 		}
 
 		const raw = (ctx.message?.text || '').split('\n');
@@ -69,7 +70,8 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 		if (!Number.isFinite(channelId)) {
 			const list = await getChannels(env.my_database, fromId);
 			if (!list.length) {
-				return ctx.reply(
+				return replyInContext(
+					ctx,
 					'فرمت: <code>/setsuffix &lt;channel_id&gt;</code> و در خط بعد متن پسوند\n' +
 						'یا <code>/setsuffix &lt;channel_id&gt; clear</code>\n\n' +
 						'هنوز کانالی ثبت نکرده‌اید.',
@@ -80,12 +82,12 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 			for (const ch of list) {
 				hint += `• <b>${escapeHtml(ch.title)}</b> — <code>${ch.channel_id}</code>\n`;
 			}
-			return ctx.reply(hint, { parse_mode: 'HTML' });
+			return replyInContext(ctx, hint, { parse_mode: 'HTML' });
 		}
 
 		const allowed = await isUserChannelAdmin(env.my_database, channelId, fromId);
 		if (!allowed) {
-			return ctx.reply('⛔️ این کانال برای شما ثبت نشده یا ادمین آن نیستید.');
+			return replyInContext(ctx, '⛔️ این کانال برای شما ثبت نشده یا ادمین آن نیستید.');
 		}
 
 		const sameLineRest = parts.slice(2).join(' ').trim();
@@ -94,7 +96,8 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 
 		if (!payload) {
 			const current = await getOfficialSuffix(env.my_database, channelId);
-			return ctx.reply(
+			return replyInContext(
+				ctx,
 				current
 					? `پسوند فعلی کانال <code>${channelId}</code>:\n${escapeHtml(current.text)}\n` +
 							(current.entities?.length ? `<i>(${current.entities.length} فرمت ذخیره‌شده)</i>\n\n` : `\n`) +
@@ -106,7 +109,7 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 
 		if (payload.toLowerCase() === 'clear') {
 			await setOfficialSuffix(env.my_database, channelId, null);
-			return ctx.reply(`✅ پسوند کانال <code>${channelId}</code> پاک شد.`, {
+			return replyInContext(ctx, `✅ پسوند کانال <code>${channelId}</code> پاک شد.`, {
 				parse_mode: 'HTML',
 			});
 		}
@@ -118,7 +121,8 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 		const suffixEntities = payloadStart >= 0 ? sliceEntities(rawEntities, payloadStart, payloadStart + payload.length) : [];
 
 		await setOfficialSuffix(env.my_database, channelId, payload, suffixEntities);
-		return ctx.reply(
+		return replyInContext(
+			ctx,
 			`✅ پسوند رسمی برای <code>${channelId}</code> ذخیره شد.\n\n` +
 				`از این به بعد روی <b>هر پست جدید</b> کانال به‌صورت خودکار اعمال می‌شود ` +
 				`(مگر متن شامل مارکر رد باشد — <code>/setsuffixskip</code>).\n` +
@@ -133,13 +137,13 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 		const parts = (ctx.message?.text || '').trim().split(/\s+/);
 		const channelId = parts[1] ? Number(parts[1]) : NaN;
 		if (!Number.isFinite(channelId)) {
-			return ctx.reply('فرمت: <code>/getsuffix &lt;channel_id&gt;</code>', {
+			return replyInContext(ctx, 'فرمت: <code>/getsuffix &lt;channel_id&gt;</code>', {
 				parse_mode: 'HTML',
 			});
 		}
 		const allowed = await isUserChannelAdmin(env.my_database, channelId, fromId);
 		if (!allowed) {
-			return ctx.reply('⛔️ دسترسی ندارید.');
+			return replyInContext(ctx, '⛔️ دسترسی ندارید.');
 		}
 		const current = await getOfficialSuffix(env.my_database, channelId);
 		const marker = await getSuffixSkipMarker(env.my_database, channelId);
@@ -150,15 +154,15 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 		msg += marker
 			? `\n\nمارکر رد خودکار: <code>${escapeHtml(marker)}</code>`
 			: `\n\nمارکر رد خودکار: تنظیم نشده (همه پست‌ها ادیت می‌شوند).`;
-		return ctx.reply(msg, { parse_mode: 'HTML' });
+		return replyInContext(ctx, msg, { parse_mode: 'HTML' });
 	});
 
 	// /setsuffixskip <channel_id> <marker...>
 	// /setsuffixskip <channel_id> clear
 	bot.command('setsuffixskip', async (ctx) => {
 		const fromId = ctx.from?.id;
-		if (!fromId || ctx.chat?.type !== 'private') {
-			return ctx.reply('این دستور را در چت خصوصی با بات بزنید.');
+		if (!fromId || (ctx.chat?.type !== 'private' && !(isGroup(ctx) && ctx.groupManager))) {
+			return replyInContext(ctx, 'این دستور را در چت خصوصی با بات بزنید.');
 		}
 
 		const raw = (ctx.message?.text || '').split('\n');
@@ -166,7 +170,8 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 		const parts = firstLine.trim().split(/\s+/);
 		const channelId = parts[1] ? Number(parts[1]) : NaN;
 		if (!Number.isFinite(channelId)) {
-			return ctx.reply(
+			return replyInContext(
+				ctx,
 				'فرمت:\n<code>/setsuffixskip &lt;channel_id&gt; &lt;مارکر&gt;</code>\n' +
 					'یا <code>/setsuffixskip &lt;channel_id&gt; clear</code>\n\n' +
 					'اگر مارکر در متن/کپشن پست باشد، پسوند خودکار اضافه <b>نمی‌شود</b>.\n' +
@@ -177,7 +182,7 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 
 		const allowed = await isUserChannelAdmin(env.my_database, channelId, fromId);
 		if (!allowed) {
-			return ctx.reply('⛔️ این کانال برای شما ثبت نشده یا ادمین آن نیستید.');
+			return replyInContext(ctx, '⛔️ این کانال برای شما ثبت نشده یا ادمین آن نیستید.');
 		}
 
 		const sameLineRest = parts.slice(2).join(' ').trim();
@@ -186,7 +191,8 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 
 		if (!payload) {
 			const current = await getSuffixSkipMarker(env.my_database, channelId);
-			return ctx.reply(
+			return replyInContext(
+				ctx,
 				current
 					? `مارکر فعلی: <code>${escapeHtml(current)}</code>\nبرای تغییر دوباره دستور را با مارکر جدید بفرستید.`
 					: `مارکری تنظیم نشده. مثال:\n<code>/setsuffixskip ${channelId} #nosuffix</code>`,
@@ -196,13 +202,14 @@ export function channelSuffixFeature(bot: Bot, env: SuffixEnv): void {
 
 		if (payload.toLowerCase() === 'clear') {
 			await setSuffixSkipMarker(env.my_database, channelId, null);
-			return ctx.reply(`✅ مارکر رد برای <code>${channelId}</code> پاک شد.`, {
+			return replyInContext(ctx, `✅ مارکر رد برای <code>${channelId}</code> پاک شد.`, {
 				parse_mode: 'HTML',
 			});
 		}
 
 		await setSuffixSkipMarker(env.my_database, channelId, payload);
-		return ctx.reply(
+		return replyInContext(
+			ctx,
 			`✅ مارکر رد ذخیره شد: <code>${escapeHtml(payload)}</code>\n` +
 				`هر پستی که این عبارت را در متن یا کپشن داشته باشد، پسوند خودکار نمی‌گیرد.`,
 			{ parse_mode: 'HTML' },
@@ -388,14 +395,14 @@ export async function maybeOfferSuffixApply(ctx: Context, env: SuffixEnv, channe
 
 	const content = extractEditableContent(message);
 	if (!content.kind) {
-		await ctx.reply('این پست متن/کپشن ندارد؛ پسوند فقط روی متن یا کپشن اعمال می‌شود.');
+		await replyInContext(ctx, 'این پست متن/کپشن ندارد؛ پسوند فقط روی متن یا کپشن اعمال می‌شود.');
 		return true;
 	}
 
 	const kind = content.kind === 'caption' ? 'c' : 't';
 	const kb = new InlineKeyboard().text('➕ افزودن پسوند رسمی', `asfx:${channel.id}:${origin.message_id}:${kind}`);
 
-	await ctx.reply(`پسوند رسمی برای «${channel.title}» تنظیم شده.\n` + `اگر می‌خواهید به همین پست در کانال اضافه شود:`, {
+	await replyInContext(ctx, `پسوند رسمی برای «${channel.title}» تنظیم شده.\n` + `اگر می‌خواهید به همین پست در کانال اضافه شود:`, {
 		reply_markup: kb,
 		reply_parameters: { message_id: message.message_id },
 	});

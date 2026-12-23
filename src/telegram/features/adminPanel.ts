@@ -1,3 +1,4 @@
+import { replyInContext, isGroup } from '../services/groupInteractions.js';
 import type { Bot, Context, NextFunction } from 'grammy';
 import type { Env } from '../../types.js';
 import { Role, roleLabel, isValidRole } from '../constants/roles.js';
@@ -9,6 +10,8 @@ import { renderScreen, toast, toastAlert } from '../ui/render.js';
 import { errorText } from '../utils/errorInfo.js';
 import { cronNotifyKeyboard, cronNotifyText, webImageModeKeyboard, webImageModeText } from '../ui/screens.js';
 import { getWebImageMode, setWebImageMode } from '../db/settings.js';
+import { getGroupVisibility, isGroupFeature, setGroupVisibility } from '../db/groupVisibility.js';
+import { groupVisibilityKeyboard, groupVisibilityText } from '../ui/groupVisibilityScreen.js';
 import { getCronNotifyState, setCronNotifyFlag } from '../db/cronNotify.js';
 import { cronNotifyFlag, isCronNotifyTarget, withCronNotifyFlag } from '../../core/settings/cronNotify.js';
 
@@ -27,19 +30,32 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 	// Both buttons select an explicit state so an old screen or repeat click can't
 	// invert someone else's settings. Recheck the role on every request.
 	const needDeveloper = requireRole(Role.DEVELOPER, env);
-	const privateDeveloper = (ctx: Context, next: NextFunction) =>
+	const developer = (ctx: Context, next: NextFunction) =>
 		needDeveloper(ctx, async () => {
 			if (ctx.userRole !== Role.DEVELOPER && ctx.userRole !== Role.FOUNDER) return toastAlert(ctx, '⛔ دسترسی کافی ندارید.');
-			if (ctx.chat?.type !== 'private') return toastAlert(ctx, 'این تنظیم فقط در چت خصوصی در دسترس است.');
+			if (ctx.chat?.type !== 'private' && !(isGroup(ctx) && ctx.groupManager))
+				return toastAlert(ctx, 'این تنظیم در این گفتگو در دسترس نیست.');
 			return next();
 		});
 
-	bot.callbackQuery('admin:webimage', privateDeveloper, async (ctx) => {
+	const showGroupVisibility = async (ctx: Context) => {
+		const visibility = await getGroupVisibility(env.my_database);
+		await renderScreen(ctx, groupVisibilityText(), groupVisibilityKeyboard(visibility));
+	};
+	bot.callbackQuery('admin:groups', developer, showGroupVisibility);
+	bot.callbackQuery(/^admin:groups:set:([a-z]+):([01])$/, developer, async (ctx) => {
+		const [, feature, visible] = ctx.match;
+		if (!isGroupFeature(feature)) return toast(ctx, 'این قابلیت در تنظیمات گروه قابل تغییر نیست.');
+		await setGroupVisibility(env.my_database, feature, visible === '1');
+		await showGroupVisibility(ctx);
+	});
+
+	bot.callbackQuery('admin:webimage', developer, async (ctx) => {
 		const mode = await getWebImageMode(env.my_database);
 		await renderScreen(ctx, webImageModeText(mode), webImageModeKeyboard(mode));
 	});
 
-	bot.callbackQuery(/^admin:webimage:set:(document|inline)$/, privateDeveloper, async (ctx) => {
+	bot.callbackQuery(/^admin:webimage:set:(document|inline)$/, developer, async (ctx) => {
 		const mode = ctx.match[1];
 		if (mode !== 'document' && mode !== 'inline') return;
 		await setWebImageMode(env.my_database, mode);
@@ -119,9 +135,9 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 
 		try {
 			await userService.setRole(ctx.from.id, targetId, newRole, env);
-			await ctx.reply(`✅ نقش کاربر <code>${targetId}</code> به <b>${roleLabel(newRole)}</b> تغییر کرد.`, { parse_mode: 'HTML' });
+			await replyInContext(ctx, `✅ نقش کاربر <code>${targetId}</code> به <b>${roleLabel(newRole)}</b> تغییر کرد.`, { parse_mode: 'HTML' });
 		} catch (err) {
-			await ctx.reply(`❌ ${errorText(err)}`);
+			await replyInContext(ctx, `❌ ${errorText(err)}`);
 		}
 	});
 
@@ -130,10 +146,10 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 		await ctx.answerCallbackQuery();
 		const user = await userService.getUser(targetId);
 		if (!user) {
-			return ctx.reply('کاربر در دیتابیس پیدا نشد. اول باید با بات تعامل کرده باشد.');
+			return replyInContext(ctx, 'کاربر در دیتابیس پیدا نشد. اول باید با بات تعامل کرده باشد.');
 		}
 		const name = [user.first_name, user.last_name].filter(Boolean).join(' ') || '—';
-		await ctx.reply(`👤 <b>${name}</b>\n<code>${user.id}</code>\nنقش فعلی: <b>${roleLabel(user.role ?? 0)}</b>`, {
+		await replyInContext(ctx, `👤 <b>${name}</b>\n<code>${user.id}</code>\nنقش فعلی: <b>${roleLabel(user.role ?? 0)}</b>`, {
 			parse_mode: 'HTML',
 			reply_markup: userRoleActionsKeyboard(targetId, user.role ?? 0),
 		});
@@ -143,20 +159,20 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 	bot.command('setrole', needFounder, async (ctx) => {
 		const parts = (ctx.message?.text || '').trim().split(/\s+/);
 		if (parts.length < 3) {
-			return ctx.reply('فرمت: <code>/setrole &lt;telegram_id&gt; &lt;0-3&gt;</code>', { parse_mode: 'HTML' });
+			return replyInContext(ctx, 'فرمت: <code>/setrole &lt;telegram_id&gt; &lt;0-3&gt;</code>', { parse_mode: 'HTML' });
 		}
 		const targetId = Number(parts[1]);
 		const newRole = Number(parts[2]);
 		const actorId = ctx.from?.id;
 		if (!Number.isFinite(targetId) || !isValidRole(newRole) || actorId === undefined) {
-			return ctx.reply('شناسه یا سطح نامعتبر است.');
+			return replyInContext(ctx, 'شناسه یا سطح نامعتبر است.');
 		}
 		try {
 			await userService.setRole(actorId, targetId, newRole, env);
 			await userService.logActivity(actorId, 'set_role', `target=${targetId} role=${newRole}`);
-			await ctx.reply(`✅ نقش <code>${targetId}</code> → <b>${roleLabel(newRole)}</b>`, { parse_mode: 'HTML' });
+			await replyInContext(ctx, `✅ نقش <code>${targetId}</code> → <b>${roleLabel(newRole)}</b>`, { parse_mode: 'HTML' });
 		} catch (err) {
-			await ctx.reply(`❌ ${errorText(err)}`);
+			await replyInContext(ctx, `❌ ${errorText(err)}`);
 		}
 	});
 
@@ -164,20 +180,20 @@ export function adminPanelFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUN
 		const fromId = ctx.from?.id;
 		if (!fromId) return;
 		const role = await userService.getEffectiveRole(fromId, env);
-		await ctx.reply(`شناسه شما: <code>${fromId}</code>\nسطح: <b>${roleLabel(role)}</b> (${role})`, { parse_mode: 'HTML' });
+		await replyInContext(ctx, `شناسه شما: <code>${fromId}</code>\nسطح: <b>${roleLabel(role)}</b> (${role})`, { parse_mode: 'HTML' });
 	});
 
 	bot.command('getrole', needAdmin, async (ctx) => {
 		const parts = (ctx.message?.text || '').trim().split(/\s+/);
 		const targetId = parts[1] ? Number(parts[1]) : (ctx.from?.id ?? NaN);
 		if (!Number.isFinite(targetId)) {
-			return ctx.reply('فرمت: <code>/getrole &lt;telegram_id&gt;</code>', {
+			return replyInContext(ctx, 'فرمت: <code>/getrole &lt;telegram_id&gt;</code>', {
 				parse_mode: 'HTML',
 			});
 		}
 		const role = await userService.getEffectiveRole(targetId, env);
 		const user = await userService.getUser(targetId);
 		const name = user ? [user.first_name, user.last_name].filter(Boolean).join(' ') : '—';
-		await ctx.reply(`👤 ${name}\n<code>${targetId}</code>\nسطح: <b>${roleLabel(role)}</b> (${role})`, { parse_mode: 'HTML' });
+		await replyInContext(ctx, `👤 ${name}\n<code>${targetId}</code>\nسطح: <b>${roleLabel(role)}</b> (${role})`, { parse_mode: 'HTML' });
 	});
 }

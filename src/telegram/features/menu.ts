@@ -1,3 +1,4 @@
+import { replyInContext, isGroup, groupInputData, sendGroupInput, takeGroupInput } from '../services/groupInteractions.js';
 import { CUSTOM_DELAY_HEADING } from '../ui/schedulerScreens.js';
 import type { Bot, Context } from 'grammy';
 import { UserService } from '../services/userService.js';
@@ -9,7 +10,7 @@ import { Role, RoleLabel } from '../constants/roles.js';
 import { prepareKeyboard, renderScreen, toast } from '../ui/render.js';
 import { errorText } from '../utils/errorInfo.js';
 import { sanitizeEntities } from '../utils/messageSuffix.js';
-import { PENDING_INPUT_TTL_SECONDS, clearPendingInput, getPendingInput, setPendingInput } from '../db/pendingInput.js';
+import { PENDING_INPUT_TTL_SECONDS, clearPendingInput, getPendingInput, setPendingInput, type PendingInput } from '../db/pendingInput.js';
 import {
 	homeText,
 	homeKeyboard,
@@ -74,7 +75,7 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 
 	/** پاک‌کردن «منتظر ورودی» این کاربر (اگر چیزی در انتظار باشد) */
 	const dropPending = async (ctx: Context) => {
-		if (ctx.from?.id) await clearPendingInput(env.my_database, ctx.from.id);
+		if (!isGroup(ctx) && ctx.from?.id) await clearPendingInput(env.my_database, ctx.from.id);
 	};
 
 	// ----- Home -----
@@ -89,7 +90,18 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 	// ----- Add channel -----
 	bot.callbackQuery(['m:a', 'add_channel'], async (ctx) => {
 		await dropPending(ctx);
-		await renderScreen(ctx, addChannelText(), addChannelKeyboard());
+		if (isGroup(ctx)) {
+			await renderScreen(ctx, addChannelText().replace('به همین چت', 'در پاسخ به پیام درخواست'), addChannelKeyboard());
+		} else await renderScreen(ctx, addChannelText(), addChannelKeyboard());
+		if (isGroup(ctx)) {
+			await sendGroupInput(
+				ctx,
+				'registration',
+				{},
+				'برای ثبت کانال، در پاسخ به همین پیام یک پست از کانال، نام کاربری عمومی یا شناسهٔ عددی آن را بفرستید. اطلاعات محرمانه را در گروه نفرستید.',
+				PENDING_INPUT_TTL_SECONDS * 1000,
+			);
+		}
 	});
 
 	// ----- Channel list -----
@@ -122,6 +134,18 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 		const channelId = Number(ctx.match[1]);
 		const ch = await requireChannelAdmin(ctx, channelId);
 		if (!ch) return;
+
+		if (isGroup(ctx)) {
+			await ctx.answerCallbackQuery().catch(() => {});
+			return sendGroupInput(
+				ctx,
+				'suffix',
+				{ type: 'suffix', channelId },
+				awaitInputText('suffix', ch.title) + '\nبه همین پیام پاسخ دهید. اطلاعات محرمانه را در گروه نفرستید.',
+				PENDING_INPUT_TTL_SECONDS * 1000,
+				{ parse_mode: 'HTML' },
+			);
+		}
 
 		await setPendingInput(env.my_database, ctx.from.id, {
 			type: 'suffix',
@@ -177,6 +201,18 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 		const channelId = Number(ctx.match[1]);
 		const ch = await requireChannelAdmin(ctx, channelId);
 		if (!ch) return;
+
+		if (isGroup(ctx)) {
+			await ctx.answerCallbackQuery().catch(() => {});
+			return sendGroupInput(
+				ctx,
+				'suffix',
+				{ type: 'skip', channelId },
+				awaitInputText('skip', ch.title) + '\nبه همین پیام پاسخ دهید. اطلاعات محرمانه را در گروه نفرستید.',
+				PENDING_INPUT_TTL_SECONDS * 1000,
+				{ parse_mode: 'HTML' },
+			);
+		}
 
 		await setPendingInput(env.my_database, ctx.from.id, {
 			type: 'skip',
@@ -256,7 +292,7 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 		if (role < Role.EXEC_ADMIN) {
 			return toast(ctx, 'این بخش مخصوص ادمین‌های ربات است.');
 		}
-		await renderScreen(ctx, adminHubText(role), adminHubKeyboard(role, ctx.chat?.type === 'private'));
+		await renderScreen(ctx, adminHubText(role), adminHubKeyboard(role, ctx.chat?.type === 'private' || Boolean(ctx.groupManager)));
 	});
 
 	// ----- Coming soon stubs -----
@@ -270,17 +306,25 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 	// Registered before channelsFeature/echo; only consumes when pending is set.
 	bot.on('message:text', async (ctx: Context, next) => {
 		const message = ctx.message;
-		if (!message || ctx.chat?.type !== 'private' || !ctx.from?.id) return next();
+		if (!message || !ctx.from?.id) return next();
+		const group = isGroup(ctx);
+		if (!group && ctx.chat?.type !== 'private') return next();
 
 		const reply = message.reply_to_message;
 		if (reply?.from?.id === ctx.me.id && reply.text?.startsWith(`${CUSTOM_DELAY_HEADING}\n`)) return next();
 
-		const pending = await getPendingInput(env.my_database, ctx.from.id, Math.floor(Date.now() / 1000));
+		const pending = group
+			? groupInputData<PendingInput>(ctx, 'suffix')
+			: await getPendingInput(env.my_database, ctx.from.id, Math.floor(Date.now() / 1000));
 		if (!pending) return next();
 
 		// Ignore bot commands so /start etc. still work.
 		const text = (message.text || '').trim();
 		if (text.startsWith('/')) {
+			if (group && /^\/cancel(?:@\w+)?$/i.test(text)) {
+				if (await takeGroupInput(ctx, 'suffix')) await replyInContext(ctx, 'لغو شد؛ چیزی تغییر نکرد.');
+				return;
+			}
 			await dropPending(ctx);
 			return next();
 		}
@@ -293,10 +337,11 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 		const allowed = await isUserChannelAdmin(env.my_database, pending.channelId, ctx.from.id);
 		if (!allowed) {
 			await dropPending(ctx);
-			await ctx.reply('⛔️ دسترسی به این کانال را از دست داده‌اید.');
+			await replyInContext(ctx, '⛔️ دسترسی به این کانال را از دست داده‌اید.');
 			return;
 		}
 
+		if (group && !(await takeGroupInput(ctx, 'suffix'))) return;
 		await dropPending(ctx);
 
 		if (pending.type === 'suffix') {
@@ -309,7 +354,7 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 
 		const ch = await getChannelByTelegramId(env.my_database, pending.channelId);
 		if (!ch) {
-			await ctx.reply('✅ مقدار ذخیره شد، اما کانال دیگر در فهرست ثبت‌شده نیست.');
+			await replyInContext(ctx, '✅ مقدار ذخیره شد، اما کانال دیگر در فهرست ثبت‌شده نیست.');
 			return;
 		}
 		const screenText = pending.type === 'suffix' ? channelSuffixHelpText(ch) : channelSkipHelpText(ch);
@@ -326,7 +371,8 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 					reply_markup: screenKb,
 					link_preview_options: { is_disabled: true },
 				});
-				await ctx.reply(
+				await replyInContext(
+					ctx,
 					pending.type === 'suffix'
 						? '✅ پسوند رسمی ذخیره شد' + (sanitizeEntities(message.entities).length ? ' (با فرمت).' : '.')
 						: '✅ مارکر رد ذخیره شد.',
@@ -337,7 +383,7 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 			}
 		}
 
-		await ctx.reply((pending.type === 'suffix' ? '✅ پسوند رسمی ذخیره شد.\n\n' : '✅ مارکر رد ذخیره شد.\n\n') + screenText, {
+		await replyInContext(ctx, (pending.type === 'suffix' ? '✅ پسوند رسمی ذخیره شد.\n\n' : '✅ مارکر رد ذخیره شد.\n\n') + screenText, {
 			parse_mode: 'HTML',
 			reply_markup: screenKb,
 			link_preview_options: { is_disabled: true },

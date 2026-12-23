@@ -1,3 +1,4 @@
+import { replyInContext, isGroup, groupInputData, sendGroupInput, takeGroupInput } from '../services/groupInteractions.js';
 import { InlineKeyboard, type Bot, type Context, type NextFunction } from 'grammy';
 import type { Env } from '../../types.js';
 import { escapeHtml } from '../../core/text/escape.js';
@@ -63,7 +64,7 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		needDeveloper(ctx, async () => {
 			if (ctx.userRole === Role.FOUNDER || ctx.userRole === Role.DEVELOPER) return next();
 			if (ctx.callbackQuery) return toastAlert(ctx, '⛔ دسترسی کافی ندارید.');
-			await ctx.reply('⛔ دسترسی کافی ندارید.');
+			await replyInContext(ctx, '⛔ دسترسی کافی ندارید.');
 		});
 
 	bot.use(async (ctx, next) => {
@@ -103,10 +104,10 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		await next();
 	});
 
-	const privateOnly = async (ctx: Context, next: NextFunction) => {
-		if (ctx.chat?.type === 'private') return next();
+	const supportedChat = async (ctx: Context, next: NextFunction) => {
+		if (ctx.chat?.type === 'private' || (isGroup(ctx) && ctx.groupManager)) return next();
 		if (ctx.callbackQuery) return toastAlert(ctx, 'مدیریت دکمه‌ها فقط در گفت‌وگوی خصوصی با ربات در دسترس است.');
-		await ctx.reply('برای مدیریت دکمه‌ها، /buttons را در گفت‌وگوی خصوصی با ربات بفرستید.');
+		await replyInContext(ctx, 'برای مدیریت دکمه‌ها، /buttons را در گفت‌وگوی خصوصی با ربات بفرستید.');
 	};
 
 	async function root(ctx: Context) {
@@ -194,6 +195,14 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 			edit.type === 'add' ? canAddCustomButton(layout) : entries(section, layout).some((button) => button.id === edit.id && !button.hidden);
 		if (!valid || layout.revision !== revision) return sectionView(ctx, section, false, 'فهرست را به‌روز کنید و دوباره تلاش کنید.');
 		await ctx.answerCallbackQuery();
+		if (isGroup(ctx))
+			return sendGroupInput(
+				ctx,
+				'button',
+				{ section, revision, edit },
+				`${PROMPT_HEAD}\nنام دکمه را در پاسخ به همین پیام بفرستید (حداکثر ۴۰ نویسه، تا ۵ دقیقه). اطلاعات محرمانه نفرستید.`,
+				PROMPT_TTL_MS,
+			);
 		const prompt = await replyTransient(
 			ctx,
 			db,
@@ -220,19 +229,19 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 		return sectionView(ctx, section, edit.type === 'visibility' && !edit.hidden, notice);
 	}
 
-	bot.command('buttons', privateOnly, developer, root);
-	bot.callbackQuery(ROOT, privateOnly, developer, root);
-	bot.callbackQuery(/^bm:(s|h):([a-z]+)(?::(\d{1,2}))?$/, privateOnly, developer, async (ctx) => {
+	bot.command('buttons', supportedChat, developer, root);
+	bot.callbackQuery(ROOT, supportedChat, developer, root);
+	bot.callbackQuery(/^bm:(s|h):([a-z]+)(?::(\d{1,2}))?$/, supportedChat, developer, async (ctx) => {
 		const [, list, section, page] = ctx.match;
 		if (section && isButtonSection(section)) await sectionView(ctx, section, list === 'h', '', Number(page ?? 0));
 		else await toastAlert(ctx, 'بخش نامعتبر است.');
 	});
-	bot.callbackQuery(/^bm:b:([a-z]+):([a-z0-9]{1,17})$/, privateOnly, developer, async (ctx) => {
+	bot.callbackQuery(/^bm:b:([a-z]+):([a-z0-9]{1,17})$/, supportedChat, developer, async (ctx) => {
 		const [, section, id] = ctx.match;
 		if (section && isButtonSection(section) && id) await itemView(ctx, section, id);
 		else await toastAlert(ctx, 'دکمه نامعتبر است.');
 	});
-	bot.callbackQuery(/^bm:(n|x|r|d|t):([a-z]+):(\d{1,16}):([a-z0-9]{1,17})(?::([a-z]+))?$/, privateOnly, developer, async (ctx) => {
+	bot.callbackQuery(/^bm:(n|x|r|d|t):([a-z]+):(\d{1,16}):([a-z0-9]{1,17})(?::([a-z]+))?$/, supportedChat, developer, async (ctx) => {
 		const [, action, section, rawRevision, id, destination] = ctx.match;
 		const revision = Number(rawRevision);
 		if (!(section && isButtonSection(section) && id && Number.isSafeInteger(revision))) return toastAlert(ctx, 'دکمه نامعتبر است.');
@@ -251,6 +260,21 @@ export function buttonManagerFeature(bot: Bot, env: Pick<Env, 'my_database' | 'F
 	// suffix and scheduler input handlers. Other chat messages pass through.
 	bot.on('message:text', async (ctx, next) => {
 		const reply = ctx.message.reply_to_message;
+		const group = isGroup(ctx);
+		if (group) {
+			const p = groupInputData<Prompt>(ctx, 'button');
+			if (!p) return next();
+			return developer(ctx, async () => {
+				const label = ctx.message.text.trim();
+				if (/^\/cancel(?:@\w+)?$/i.test(label)) {
+					if (await takeGroupInput(ctx, 'button')) await replyInContext(ctx, 'لغو شد؛ چیزی تغییر نکرد.');
+					return;
+				}
+				if (!validButtonLabel(label))
+					return void (await replyInContext(ctx, 'نام باید یک خط و حداکثر ۴۰ نویسه باشد. به درخواست اصلی پاسخ دهید.'));
+				if (await takeGroupInput(ctx, 'button')) await save(ctx, p.section, p.revision, { ...p.edit, label });
+			});
+		}
 		if (
 			ctx.chat.type !== 'private' ||
 			reply?.from?.id !== ctx.me.id ||
