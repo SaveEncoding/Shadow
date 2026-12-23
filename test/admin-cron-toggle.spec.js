@@ -181,7 +181,7 @@ describe('admin web image mode', () => {
 		expect(buttonText('admin:webimage:set:document')).toMatch(/^✓ /);
 	});
 
-	it('hides the entry and rejects direct mutation in groups or below developer level', async () => {
+	it('hides the entry from lower roles and rejects unbound group mutations', async () => {
 		await setRole(admin, Role.EXEC_ADMIN);
 		const bot = await setupBot();
 		await dispatch(bot, callbackUpdate('m:ad', admin));
@@ -191,7 +191,9 @@ describe('admin web image mode', () => {
 		await dispatch(bot, callbackUpdate('admin:webimage:set:inline', admin));
 		expect(calls.findLast((c) => c.method === 'answerCallbackQuery').payload.text).toContain('دسترسی کافی ندارید');
 		await dispatch(bot, callbackUpdate('admin:webimage:set:inline', USER, 'group'));
-		expect(calls.findLast((c) => c.method === 'answerCallbackQuery').payload.text).toContain('فقط در چت خصوصی');
+		expect(calls.findLast((c) => c.method === 'answerCallbackQuery').payload.text).toContain(
+			'این دکمه فقط برای کسی است که منو را باز کرده',
+		);
 		await dispatch(bot, callbackUpdate('admin:webimage:set:unknown', USER));
 		expect(await env.my_database.prepare('SELECT value FROM bot_settings').first()).toBeNull();
 	});
