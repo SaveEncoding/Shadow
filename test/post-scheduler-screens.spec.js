@@ -189,6 +189,8 @@ describe('add source and manual copy', () => {
 
 		const data = buttons(addSourceKeyboard(TARGET));
 		expect(data).toContain(`ps:sd:${TARGET}:30`);
+		expect(data).toContain(`ps:sd:${TARGET}:2880`);
+		expect(data).toContain(`ps:dc:s${TARGET}`);
 		expect(data).toContain(`ps:c:${TARGET}`);
 	});
 
@@ -203,6 +205,8 @@ describe('add source and manual copy', () => {
 describe('delay picker', () => {
 	it('lists every preset', () => {
 		const data = buttons(delayPickerKeyboard(`r${SOURCE}`, 'rule'));
+		expect(data).toContain(`ps:dc:r${SOURCE}`);
+		expect(data).toContain(`ps:ds:r${SOURCE}:10080`);
 		for (const preset of DELAY_PRESETS) {
 			expect(data).toContain(`ps:ds:r${SOURCE}:${preset.minutes}`);
 		}
@@ -212,6 +216,7 @@ describe('delay picker', () => {
 		const data = buttons(delayPickerKeyboard('p12', 'post'));
 		expect(data).toContain('ps:p:12');
 		expect(data).toContain('ps:ds:p12:30');
+		expect(data).toContain('ps:dc:p12');
 	});
 });
 

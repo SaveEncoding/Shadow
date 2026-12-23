@@ -3,7 +3,6 @@ import {
 	ALBUM_GRACE_SECONDS,
 	DEFAULT_DELAY_MINUTES,
 	DELAY_PRESETS,
-	MAX_DELAY_MINUTES,
 	MAX_PUBLISH_ATTEMPTS,
 	MIN_DELAY_MINUTES,
 	SECONDS_PER_DAY,
@@ -17,7 +16,9 @@ import {
 	formatTehran,
 	isDue,
 	nextOccurrenceOfClock,
+	maxDelayMinutes,
 	normalizeDigits,
+	parseDelayInput,
 	parseClockInput,
 	previewSnippet,
 	retryDelaySeconds,
@@ -55,17 +56,62 @@ describe('jalali formatting', () => {
 
 describe('delay handling', () => {
 	it('clamps delays into the supported range', () => {
-		expect(clampDelayMinutes(0)).toBe(MIN_DELAY_MINUTES);
-		expect(clampDelayMinutes(-5)).toBe(MIN_DELAY_MINUTES);
-		expect(clampDelayMinutes(999_999)).toBe(MAX_DELAY_MINUTES);
-		expect(clampDelayMinutes(Number.NaN)).toBe(DEFAULT_DELAY_MINUTES);
-		expect(clampDelayMinutes(29.4)).toBe(29);
+		expect(clampDelayMinutes(0, NOW)).toBe(MIN_DELAY_MINUTES);
+		expect(clampDelayMinutes(-5, NOW)).toBe(MIN_DELAY_MINUTES);
+		expect(clampDelayMinutes(Number.MAX_SAFE_INTEGER, NOW)).toBe(maxDelayMinutes(NOW));
+		expect(clampDelayMinutes(Number.NaN, NOW)).toBe(DEFAULT_DELAY_MINUTES);
+		expect(clampDelayMinutes(29.4, NOW)).toBe(29);
 	});
 
 	it('computes the publish time from now + delay', () => {
 		expect(computePublishAt(NOW, 30)).toBe(NOW + 1800);
 		// حتی ورودی صفر هم حداقل یک دقیقه است؛ پست هرگز در همان لحظه منتشر نمی‌شود
 		expect(computePublishAt(NOW, 0)).toBe(NOW + 60);
+	});
+
+	it('preserves delays longer than a week and can format the upper timestamp', () => {
+		const minutes = 40 * 1440 + 3 * 60;
+		expect(computePublishAt(NOW, minutes)).toBe(NOW + minutes * 60);
+		const limit = maxDelayMinutes(NOW);
+		expect(formatTehran(computePublishAt(NOW, limit))).not.toMatch(/NaN|undefined/);
+		expect(formatRemaining(NOW + minutes * 60, NOW)).toBe('۴۰ روز و ۳ ساعت دیگر');
+		expect(formatRemaining(NOW - minutes * 60, NOW)).toBe('۴۰ روز و ۳ ساعت پیش');
+		expect(parseDelayInput(String(limit), NOW)).toBe(limit);
+		expect(parseDelayInput(String(limit + 1), NOW)).toBeNull();
+	});
+
+	it('accepts whole minutes and combined Persian, Arabic-digit and English durations', () => {
+		for (const input of [
+			'۱۳۱۴۵',
+			'١٣١٤٥',
+			'13145',
+			'۹ روز و ۳ ساعت و ۵ دقیقه',
+			'9d3h5m',
+			'9 days 3 HOURS 5 mins',
+			'۱ هفته و ۲ روز و ۳ ساعت و ۵ دقیقه',
+		]) {
+			expect(parseDelayInput(input, NOW), input).toBe(13145);
+		}
+		expect(parseDelayInput(' ۱ ', NOW)).toBe(1);
+	});
+
+	it('rejects invalid, ambiguous or out-of-range durations without coercion', () => {
+		for (const input of [
+			'',
+			'0',
+			'-10',
+			'۱٫۵ ساعت',
+			'1e3',
+			'1:30',
+			'۱ ماه',
+			'۹۹۹۹۹۹۹۹۹۹۹۹۹۹۹۹۹ روز',
+			'2 hours 3h',
+			'۴ روز و',
+			'۴روزو۳ساعت',
+			'۴ روز blah',
+		]) {
+			expect(parseDelayInput(input, NOW), input).toBeNull();
+		}
 	});
 
 	it('describes delays in Persian', () => {
@@ -86,7 +132,7 @@ describe('delay handling', () => {
 		expect(DELAY_PRESETS.length).toBeGreaterThanOrEqual(4);
 		for (const preset of DELAY_PRESETS) {
 			expect(preset.minutes).toBeGreaterThanOrEqual(MIN_DELAY_MINUTES);
-			expect(preset.minutes).toBeLessThanOrEqual(MAX_DELAY_MINUTES);
+			expect(preset.minutes).toBeLessThanOrEqual(maxDelayMinutes(NOW));
 		}
 	});
 });
