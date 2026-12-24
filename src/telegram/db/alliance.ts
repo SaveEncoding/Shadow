@@ -1,6 +1,6 @@
 import { getSetting } from './settings.js';
 
-const KEY = 'alliance_mode';
+export const ALLIANCE_MODE_KEY = 'alliance_mode';
 export type AllianceChat = { id: number; title: string };
 export type AllianceTargets = { revision: string; channel: AllianceChat; group: AllianceChat };
 type DraftBase = { id: string; founderId: number; expiresAt: number };
@@ -14,7 +14,7 @@ type AllianceState = { active: AllianceTargets | null; draft: AllianceDraft | nu
 type Snapshot = AllianceState & { raw: string | null };
 
 export async function readAlliance(db: D1Database): Promise<Snapshot> {
-	const raw = await getSetting(db, KEY);
+	const raw = await getSetting(db, ALLIANCE_MODE_KEY);
 	const state: AllianceState = raw === null ? { active: null, draft: null } : JSON.parse(raw);
 	return { ...state, raw };
 }
@@ -25,10 +25,10 @@ export async function replaceAlliance(db: D1Database, previous: Snapshot, next: 
 	const value = JSON.stringify(next);
 	const query =
 		previous.raw === null
-			? db.prepare('INSERT INTO bot_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING').bind(KEY, value)
+			? db.prepare('INSERT INTO bot_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING').bind(ALLIANCE_MODE_KEY, value)
 			: db
 					.prepare('UPDATE bot_settings SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ? AND value = ?')
-					.bind(value, KEY, previous.raw);
+					.bind(value, ALLIANCE_MODE_KEY, previous.raw);
 	return (await query.run()).meta.changes === 1;
 }
 

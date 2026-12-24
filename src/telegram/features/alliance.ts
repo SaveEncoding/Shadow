@@ -12,7 +12,7 @@ const REMOVE_PICKER = { remove_keyboard: true } as const;
 const heading = '🤝 <b>حالت اتحادیه</b>';
 const label = (chat: AllianceChat) => `<b>${escapeHtml(chat.title)}</b> (<code>${chat.id}</code>)`;
 const pair = (channel: AllianceChat, group: AllianceChat) => `کانال: ${label(channel)}\nگپ: ${label(group)}`;
-const requestId = () => crypto.getRandomValues(new Int32Array(1))[0]!;
+const requestId = () => (crypto.getRandomValues(new Uint32Array(1))[0]! & 0x7fffffff) % 0x7fffffff;
 
 type ChatKind = 'channel' | 'group';
 
@@ -39,7 +39,10 @@ function statusKeyboard(active: AllianceTargets | null, draft: AllianceDraft | n
 		.text(active ? 'انتخاب کانال و گپ جدید' : 'انتخاب کانال و گپ', START)
 		.primary()
 		.row();
-	if (active) kb.text('خروج از حالت اتحادیه', `admin:alliance:off:${active.revision}`).danger().row();
+	if (active) {
+		kb.text('کانال‌های شرکت‌کننده', 'ap:h').primary().row();
+		kb.text('خروج از حالت اتحادیه', `admin:alliance:off:${active.revision}`).danger().row();
+	}
 	if (draft) {
 		if (draft.expiresAt > Date.now()) kb.text('ادامهٔ انتخاب', `admin:alliance:resume:${draft.id}`).primary().row();
 		kb.text('لغو انتخاب', `admin:alliance:cancel:${draft.id}`).danger().row();
@@ -121,11 +124,12 @@ export function allianceFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDE
 		await sendPicker(ctx, 'channel', draft.requestId);
 	});
 
-	bot.on('message:chat_shared', founderOnly, async (ctx) => {
+	bot.on('message:chat_shared', async (ctx, next) => {
+		if (ctx.chat.type !== 'private' || ctx.from.id !== resolveFounderId(env) || ctx.chat.id !== ctx.from.id) return next();
 		const state = await readAlliance(db);
 		const draft = state.draft;
 		const shared = ctx.message.chat_shared;
-		if (!draft || draft.founderId !== ctx.from.id || draft.step === 'review' || draft.requestId !== shared.request_id) return;
+		if (!draft || draft.founderId !== ctx.from.id || draft.step === 'review' || draft.requestId !== shared.request_id) return next();
 		if (draft.expiresAt <= Date.now()) {
 			await ctx.reply('مهلت انتخاب تمام شد. با /alliance دوباره شروع کنید.', { reply_markup: REMOVE_PICKER });
 			return;
@@ -139,7 +143,7 @@ export function allianceFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDE
 		}
 		if (draft.expiresAt <= Date.now()) return;
 		if (draft.step === 'channel') {
-			const groupRequestId = draft.requestId === 0x7fffffff ? -0x80000000 : draft.requestId + 1;
+			const groupRequestId = draft.requestId === 0x7fffffff ? 0 : draft.requestId + 1;
 			const next: AllianceDraft = { ...draft, step: 'group', requestId: groupRequestId, channel: target };
 			if (await replaceAlliance(db, state, { active: state.active, draft: next })) await sendPicker(ctx, 'group', groupRequestId);
 			return;

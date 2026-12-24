@@ -67,6 +67,9 @@ export function homeKeyboard(userRole: number = Role.NORMAL): InlineKeyboard {
 		.text('ℹ️ راهنما', 'm:hp')
 		.primary()
 		.text('📞 پشتیبانی', 'm:sp')
+		.primary()
+		.row()
+		.text('🤝 مشارکت در اتحادیه', 'ap:h')
 		.primary();
 
 	if (userRole >= Role.EXEC_ADMIN) {
