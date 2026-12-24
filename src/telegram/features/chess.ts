@@ -20,7 +20,6 @@
 
 import { InlineKeyboard, InputFile, type Bot, type Context } from 'grammy';
 import { groupReplyOptions, groupThread, isGroup, replyInGroup } from '../services/groupInteractions.js';
-import type { Env } from '../../types.js';
 import { escapeHtml } from '../../core/text/escape.js';
 import {
 	ENGINE_LEVELS,
@@ -36,6 +35,9 @@ import {
 	takeBack,
 } from '../../core/chess/index.js';
 import type { GameState, GameStatus, Move, MoveOutcome, Position, ReplayResult } from '../../core/chess/index.js';
+import { findPlayerDuel } from '../db/groupChess.js';
+import { groupChessFeature } from './groupChess.js';
+import type { IdleKeyboardEnv } from '../services/idleKeyboards.js';
 import { closeGame, getActiveGame, getChessStats, saveGame, startGame } from '../db/chess.js';
 import type { StoredGame } from '../db/chess.js';
 import { sectionKeyboard } from '../ui/buttonSections.js';
@@ -243,8 +245,9 @@ export function illegalMoveMessage(code: string | undefined): string {
 }
 
 /** ثبت فیچر روی بات. */
-export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
+export function chessFeature(bot: Bot, env: IdleKeyboardEnv): void {
 	const db = env.my_database;
+	groupChessFeature(bot, env);
 	const activeFor = (ctx: Context) => {
 		const { chatId, userId } = chessContext(ctx);
 		if (!chatId || !userId) return Promise.resolve(null);
@@ -257,11 +260,17 @@ export function chessFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
 			return renderScreen(ctx, '♟ شطرنج فقط در چت خصوصی یا گروه قابل بازی است.');
 		}
 		const group = isGroup(ctx);
-		const [stats, activeGame] = await Promise.all([userId && !group ? getChessStats(db, userId) : Promise.resolve(null), activeFor(ctx)]);
+		const [stats, activeGame, duel] = await Promise.all([
+			userId && !group ? getChessStats(db, userId) : null,
+			activeFor(ctx),
+			group && userId && ctx.chat
+				? findPlayerDuel(db, { botId: ctx.me.id, chatId: ctx.chat.id, threadId: groupThread(ctx) }, userId)
+				: null,
+		]);
 		return renderScreen(
 			ctx,
-			chessHomeText({ stats, activeGame, group }),
-			chessHomeKeyboard({ hasActiveGame: Boolean(activeGame), group, groupStats: ctx.groupManager }),
+			chessHomeText({ stats, activeGame, hasDuel: Boolean(duel), group }),
+			chessHomeKeyboard({ hasActiveGame: Boolean(activeGame), hasDuel: Boolean(duel), group, groupStats: ctx.groupManager }),
 		);
 	};
 
