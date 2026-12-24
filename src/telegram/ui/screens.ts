@@ -361,7 +361,7 @@ export function adminHubText(userRole: number): string {
 }
 
 /** Re-export shape used by admin panel keyboard with home back to m:h */
-export function adminHubKeyboard(userRole: number, managementSettingsAvailable = false): InlineKeyboard {
+export function adminHubKeyboard(userRole: number, managementSettingsAvailable = false, allianceAvailable = false): InlineKeyboard {
 	const kb = sectionKeyboard('admin')
 		.text('📈 آمار نقش‌ها', 'm:st')
 		.primary()
@@ -371,6 +371,7 @@ export function adminHubKeyboard(userRole: number, managementSettingsAvailable =
 	if (userRole >= Role.FOUNDER) {
 		kb.text('👥 مدیریت نقش‌ها', 'admin:roles').success().row();
 	}
+	if (allianceAvailable) kb.text('🤝 حالت اتحادیه', 'admin:alliance').success().row();
 	kb.text('🔔 اعلان‌های خودکار', 'admin:cron').success().row();
 	kb.text('⚙️ تنظیمات', 'm:se').success().row();
 	if (managementSettingsAvailable && userRole >= Role.DEVELOPER) {
