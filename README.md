@@ -66,6 +66,12 @@ Group forms require replies to Shadow's prompts rather than unqualified texts or
 
 `/seterrorlog` still designates a log group, in the intended topic. It requires both the existing Shadow admin role and a current Telegram owner/admin role in a group without a public username. Use a group limited to trusted members; Telegram group membership can change.
 
+## حالت اتحادیه
+
+بنیان‌گذار در گفت‌وگوی خصوصی با شدو از «پنل مدیریت ← حالت اتحادیه» یا دستور `/alliance` می‌تواند یک کانال و یک گپ را با انتخاب‌گر تلگرام مشخص کند. بنیان‌گذار و شدو باید از قبل در هر دو مقصد ادمین باشند و شدو در کانال اجازهٔ انتشار پست داشته باشد. لازم نیست کانال را در فهرست کانال‌های شدو ثبت کنید. برای گپ تالار، انتخاب برای کل گپ است، نه یک تاپیک خاص.
+
+انتخاب جدید فقط پس از تأیید جای جفت قبلی را می‌گیرد. «خروج از حالت اتحادیه» هر دو مقصد اتحادیه را غیرفعال می‌کند و به ثبت کانال، زمان‌بندی یا تنظیمات دیگر دست نمی‌زند. این مرحله فقط مقصدها را ذخیره می‌کند؛ هنوز پست اتحادیه نمی‌فرستد و محتوای پیام‌های عادی را تغییر نمی‌دهد.
+
 ## Optional: higher quality from public Telegram sources
 
 Shadow can use a [separate read-only Telegram media service](services/mtproto-reader/README.md) to fetch the largest available media for explicitly approved public channels. The existing document/inline setting still applies, and the feature is off unless configured.

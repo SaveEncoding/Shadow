@@ -7,6 +7,7 @@ import { getChannels, getChannelByTelegramId, isUserChannelAdmin, setOfficialSuf
 import type { ChannelRow } from '../db/rows.js';
 import type { Env } from '../../types.js';
 import { Role, RoleLabel } from '../constants/roles.js';
+import { resolveFounderId } from '../config.js';
 import { prepareKeyboard, renderScreen, toast } from '../ui/render.js';
 import { errorText } from '../utils/errorInfo.js';
 import { sanitizeEntities } from '../utils/messageSuffix.js';
@@ -292,7 +293,9 @@ export function menuFeature(bot: Bot, env: Pick<Env, 'my_database' | 'FOUNDER_TE
 		if (role < Role.EXEC_ADMIN) {
 			return toast(ctx, 'این بخش مخصوص ادمین‌های ربات است.');
 		}
-		await renderScreen(ctx, adminHubText(role), adminHubKeyboard(role, ctx.chat?.type === 'private' || Boolean(ctx.groupManager)));
+		const privateChat = ctx.chat?.type === 'private' && ctx.chat.id === ctx.from.id;
+		const allianceAvailable = privateChat && ctx.from.id === resolveFounderId(env);
+		await renderScreen(ctx, adminHubText(role), adminHubKeyboard(role, privateChat || Boolean(ctx.groupManager), allianceAvailable));
 	});
 
 	// ----- Coming soon stubs -----

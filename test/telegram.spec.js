@@ -11,6 +11,7 @@ const {
 	setErrorLogCommandMock,
 	menuFeatureMock,
 	adminPanelFeatureMock,
+	allianceFeatureMock,
 	channelSuffixFeatureMock,
 	channelsFeatureMock,
 	chessFeatureMock,
@@ -27,6 +28,7 @@ const {
 	setErrorLogCommandMock: vi.fn(),
 	menuFeatureMock: vi.fn(),
 	adminPanelFeatureMock: vi.fn(),
+	allianceFeatureMock: vi.fn(),
 	channelSuffixFeatureMock: vi.fn(),
 	channelsFeatureMock: vi.fn(),
 	chessFeatureMock: vi.fn(),
@@ -54,6 +56,9 @@ vi.mock('../src/telegram/commands/start.js', () => ({
 }));
 vi.mock('../src/telegram/commands/setErrorLog.js', () => ({
 	setErrorLogCommand: setErrorLogCommandMock,
+}));
+vi.mock('../src/telegram/features/alliance.js', () => ({
+	allianceFeature: allianceFeatureMock,
 }));
 vi.mock('../src/telegram/features/adminPanel.js', () => ({
 	adminPanelFeature: adminPanelFeatureMock,
@@ -121,6 +126,7 @@ describe('handleTelegramUpdate', () => {
 		expect(startCommandMock).toHaveBeenCalled();
 		expect(setErrorLogCommandMock).toHaveBeenCalled();
 		expect(menuFeatureMock).toHaveBeenCalled();
+		expect(allianceFeatureMock).toHaveBeenCalledWith(expect.anything(), fakeEnv);
 		expect(adminPanelFeatureMock).toHaveBeenCalled();
 		expect(channelSuffixFeatureMock).toHaveBeenCalled();
 		expect(channelsFeatureMock).toHaveBeenCalled();
@@ -147,6 +153,7 @@ describe('handleTelegramUpdate', () => {
 		expect(startCommandMock).toHaveBeenCalledTimes(1);
 		expect(setErrorLogCommandMock).toHaveBeenCalledTimes(1);
 		expect(menuFeatureMock).toHaveBeenCalledTimes(1);
+		expect(allianceFeatureMock).toHaveBeenCalledTimes(1);
 		expect(adminPanelFeatureMock).toHaveBeenCalledTimes(1);
 		expect(channelSuffixFeatureMock).toHaveBeenCalledTimes(1);
 		expect(channelsFeatureMock).toHaveBeenCalledTimes(1);
