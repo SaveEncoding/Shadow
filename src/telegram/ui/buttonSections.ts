@@ -1,5 +1,6 @@
 import { InlineKeyboard } from 'grammy';
 import type { InlineKeyboardButton } from 'grammy/types';
+import { GROUP_DUEL_RESUME, GROUP_DUEL_START } from '../constants/groupChess.js';
 import { Role } from '../constants/roles.js';
 
 interface SectionButton {
@@ -170,8 +171,15 @@ export type ButtonDestination = keyof typeof BUTTON_DESTINATIONS;
 export const isButtonSection = (value: string): value is ButtonSection => Object.prototype.hasOwnProperty.call(BUTTON_SECTIONS, value);
 export const isButtonDestination = (value: string): value is ButtonDestination =>
 	Object.prototype.hasOwnProperty.call(BUTTON_DESTINATIONS, value);
+const groupChessSectionButtons: readonly SectionButton[] = [
+	...BUTTON_SECTIONS.chess.buttons.map((button) => (button.id === 'two' ? { ...button, label: '👥 کنترل هر دو رنگ' } : button)),
+	{ id: 'duel', label: '👥 دو نفره در گروه', callback: GROUP_DUEL_START },
+	{ id: 'duelresume', label: '▶️ ادامهٔ بازی دونفره', callback: GROUP_DUEL_RESUME },
+];
+
 export const sectionButtons = (section: ButtonSection, scope: ButtonScope): readonly SectionButton[] => {
 	if (scope === 'g' && section === 'home') return groupHomeSectionButtons;
+	if (scope === 'g' && section === 'chess') return groupChessSectionButtons;
 	if (scope === 'g' && section === 'help') return []; // The group help screen has only fixed navigation.
 	return BUTTON_SECTIONS[section].buttons;
 };

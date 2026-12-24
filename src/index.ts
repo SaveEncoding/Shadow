@@ -4,6 +4,7 @@ import { handleWebsiteUpdate } from './website/main-web.js';
 import { runScheduledCleanup } from './telegram/scheduled.js';
 import { refreshChannelAdmins } from './telegram/channelAdminSync.js';
 import { removeIdleKeyboards } from './telegram/services/idleKeyboards.js';
+import { pruneGroupChessInvites } from './telegram/db/groupChess.js';
 import { pruneGroupInputs } from './telegram/db/groupInputs.js';
 import { pruneGroupInteractions } from './telegram/db/groupInteractions.js';
 import { removeTransientReplies } from './telegram/services/transientReplies.js';
@@ -58,6 +59,7 @@ const worker: ExportedHandler<Env> = {
 
 		if (event.cron === PUBLISH_QUEUE_CRON) {
 			ctx.waitUntil(pruneGroupInteractions(env.my_database).catch(() => console.error('[cron] group interaction cleanup failed')));
+			ctx.waitUntil(pruneGroupChessInvites(env.my_database).catch(() => console.error('[cron] group chess invite cleanup failed')));
 			ctx.waitUntil(pruneGroupInputs(env.my_database).catch(() => console.error('[cron] group prompt cleanup failed')));
 			ctx.waitUntil(
 				removeTransientReplies(env).catch((err) => {

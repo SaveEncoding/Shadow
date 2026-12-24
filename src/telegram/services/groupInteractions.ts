@@ -1,6 +1,8 @@
 import { findManualAlbum } from '../db/postQueue.js';
 import type { Context, MiddlewareFn } from 'grammy';
 import type { Env } from '../../types.js';
+import { GROUP_DUEL_ACTION, GROUP_DUEL_RESUME, GROUP_DUEL_START } from '../constants/groupChess.js';
+import { findDuel, type GroupDuel } from '../db/groupChess.js';
 import { Role } from '../constants/roles.js';
 import { UserService } from './userService.js';
 import { isShadowNameCall } from '../utils/shadowName.js';
@@ -41,7 +43,11 @@ function callbackFeature(data: string): GroupFeature | null {
 export function groupCallbackVisible(ctx: Context, data: string): boolean {
 	const feature = callbackFeature(data);
 	return (
-		(GROUP_CALLBACK.test(data) || Boolean(ctx.groupManager && PROTECTED_CALLBACK.test(data))) &&
+		(GROUP_CALLBACK.test(data) ||
+			GROUP_DUEL_ACTION.test(data) ||
+			data === GROUP_DUEL_START ||
+			data === GROUP_DUEL_RESUME ||
+			Boolean(ctx.groupManager && PROTECTED_CALLBACK.test(data))) &&
 		Boolean(!feature || ctx.groupVisibility?.[feature])
 	);
 }
@@ -66,6 +72,7 @@ declare module 'grammy' {
 		groupVisibility?: GroupVisibility;
 		groupManager?: boolean;
 		groupInput?: GroupInput;
+		groupDuel?: GroupDuel;
 	}
 }
 
@@ -167,15 +174,17 @@ export function gateGroupInteractions(env: Pick<Env, 'my_database' | 'FOUNDER_TE
 			const message = ctx.callbackQuery.message;
 			const data = ctx.callbackQuery.data;
 			const protectedAction = Boolean(data && PROTECTED_CALLBACK.test(data));
-			if (data && !protectedAction && !GROUP_CALLBACK.test(data)) {
+			const duelAction = data?.match(GROUP_DUEL_ACTION);
+			const duelMenu = data === GROUP_DUEL_START || data === GROUP_DUEL_RESUME;
+			if (data && !protectedAction && !duelAction && !duelMenu && !GROUP_CALLBACK.test(data)) {
 				return void (await ctx.answerCallbackQuery({ text: PRIVATE_NOTICE }).catch(() => {}));
 			}
 			if (!message || message.date === 0 || message.from?.id !== ctx.me.id || !data) {
 				return void (await ctx.answerCallbackQuery({ text: OWNER_NOTICE }).catch(() => {}));
 			}
-			// Privileged actions must be on the actual keyboard Telegram supplied, not just in the right namespace.
+			// Privileged and shared-chess actions must be on the actual keyboard Telegram supplied.
 			if (
-				protectedAction &&
+				(protectedAction || duelAction || duelMenu) &&
 				!message.reply_markup?.inline_keyboard.some((row) =>
 					row.some((button) => 'callback_data' in button && button.callback_data === data),
 				)
@@ -190,16 +199,34 @@ export function gateGroupInteractions(env: Pick<Env, 'my_database' | 'FOUNDER_TE
 			if (protectedAction && !(await checkManager(ctx))) {
 				return void (await ctx.answerCallbackQuery({ text: PRIVATE_NOTICE }).catch(() => {}));
 			}
+			const key = { botId: ctx.me.id, chatId: chat.id, threadId, messageId: message.message_id };
+			// This exception never grants ownership of the menu or any other feature.
+			if (duelAction) {
+				let duel: GroupDuel | null = null;
+				try {
+					duel = await findDuel(db, key);
+				} catch {
+					console.error('[groupInteractions] could not check the shared chess board');
+					return void (await ctx.answerCallbackQuery({ text: GROUP_UNAVAILABLE }).catch(() => {}));
+				}
+				const reject = async (text: string) => void (await ctx.answerCallbackQuery({ text }).catch(() => {}));
+				const action = duelAction[2];
+				if (!duel || (duel.status === 'waiting' && duel.expiresAt <= Date.now())) {
+					return reject('این دعوت دیگر فعال نیست. برای بازی جدید /chess را بفرستید.');
+				}
+				if (action === 'j' && duel.white.id === user.id) return reject('برای شروع بازی، یک نفر دیگر باید بپیوندد.');
+				if (action === 'j' && duel.status !== 'waiting') return reject('بازیکن دوم قبلاً پیوسته است.');
+				if (action !== 'j' && user.id !== duel.white.id && user.id !== duel.black?.id) {
+					return reject('فقط بازیکنان این مسابقه می‌توانند از این دکمه استفاده کنند.');
+				}
+				if (Number(duelAction[1]) !== duel.revision) return reject('این دکمه قدیمی است. برای ادامه /chess را بفرستید.');
+				ctx.groupDuel = duel;
+				return next();
+			}
 			let allowed = false;
 			try {
 				const now = Date.now();
-				allowed = await useGroupButtons(
-					db,
-					{ botId: ctx.me.id, chatId: chat.id, threadId, messageId: message.message_id },
-					user.id,
-					now,
-					now + BINDING_TTL_MS,
-				);
+				allowed = await useGroupButtons(db, key, user.id, now, now + BINDING_TTL_MS);
 			} catch {
 				console.error('[groupInteractions] could not check button ownership');
 			}

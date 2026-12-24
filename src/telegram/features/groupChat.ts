@@ -27,7 +27,8 @@ function help(ctx: Context) {
 	const visibility = ctx.groupVisibility;
 	if (!visibility) return;
 	const instructions = [
-		visibility.chess && 'با /chess بازی خودتان را باز کنید.',
+		visibility.chess &&
+			'با /chess بازی خودتان را باز کنید. در حالت دونفرهٔ گروهی، بازیکن دوم هم می‌تواند از دکمه‌های همان تخته استفاده کند.',
 		visibility.echo &&
 			'با /echo به‌همراه متن، آن را در همین گروه بازگو کنید؛ یا /echo را بدون متن بفرستید و به پیام درخواست خودتان پاسخ دهید.',
 	].filter(Boolean);
