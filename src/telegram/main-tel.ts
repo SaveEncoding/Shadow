@@ -39,10 +39,10 @@ let handlerPromise: Promise<TelegramHandler> | null = null;
 const FEATURES: Array<(bot: Bot, env: Env) => void | Promise<void>> = [
 	// Install button decoration before either group or private menus can render.
 	(bot, env) => buttonManagerFeature(bot, env),
-	(bot) => groupChatFeature(bot),
+	(bot, env) => groupChatFeature(bot, env),
+	(bot, env) => allianceParticipationFeature(bot, env),
 	(bot, env) => startCommand(bot, env),
 	(bot, env) => allianceFeature(bot, env),
-	(bot, env) => allianceParticipationFeature(bot, env),
 	(bot, env) => menuFeature(bot, env),
 	(bot, env) => setErrorLogCommand(bot, env),
 	(bot, env) => adminPanelFeature(bot, env),
