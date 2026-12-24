@@ -31,6 +31,7 @@ export const BUTTON_SECTIONS = {
 			{ id: 'settings', label: '⚙️ تنظیمات', callback: 'm:se' },
 			{ id: 'help', label: 'ℹ️ راهنما', callback: 'm:hp' },
 			{ id: 'support', label: '📞 پشتیبانی', callback: 'm:sp' },
+			{ id: 'alliance-participation', label: '🤝 مشارکت در اتحادیه', callback: 'ap:h' },
 			{ id: 'admin', label: '🛡 پنل مدیریت', callback: 'm:ad' },
 		],
 	},
