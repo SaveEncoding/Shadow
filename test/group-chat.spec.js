@@ -1,6 +1,7 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import schema from '../src/telegram/db/schema.sql?raw';
+import { readAlliance, replaceAlliance } from '../src/telegram/db/alliance.js';
 
 const db = env.my_database;
 const now = 1_800_000_000_000;
@@ -49,7 +50,10 @@ async function setup({ oldSchema = false } = {}) {
 			let result = true;
 			if (method === 'getMe') result = shadow;
 			if (method === 'getChat') result = chats.get(payload.chat_id);
-			if (method === 'getChatMember') result = { status: members.get(payload.user_id) ?? 'member', user: { id: payload.user_id } };
+			if (method === 'getChatMember') {
+				const member = members.get(`${payload.chat_id}:${payload.user_id}`) ?? { status: members.get(payload.user_id) ?? 'member' };
+				result = { ...member, user: { id: payload.user_id } };
+			}
 			if (method === 'sendMessage') {
 				const parent = stored(payload.chat_id, payload.reply_parameters?.message_id);
 				if (payload.reply_parameters && !parent && !payload.reply_parameters.allow_sending_without_reply) {
@@ -1058,4 +1062,119 @@ it('ends the shared game on checkmate and frees both players to start again', as
 	const next = (await openDuelInvite(t, { user: bob })).invite;
 	await t.tap(duelAction(next, 'j'), next, alice);
 	expect((await duelRow(next)).status).toBe('active');
+});
+
+const setAllianceGroup = async (chat) => {
+	const active = chat ? { channel, group: chat, revision: crypto.randomUUID() } : null;
+	expect(await replaceAlliance(db, await readAlliance(db), { active, draft: null })).toBe(true);
+	return active;
+};
+
+it('opens alliance mode only in the active group, in the initiating topic, without changing ordinary startup', async () => {
+	const t = await setup();
+	await t.message('شدو');
+	expect(t.sends().at(-1).text).toContain('Shadow در گروه');
+	const active = await setAllianceGroup(group);
+	for (const [i, text] of ['/start', '/start@shadow_test_bot', '  ShAdOw  ', 'شدو'].entries()) {
+		const thread = topic + i;
+		const call = await t.message(text, { thread });
+		const menu = t.sends().at(-1);
+		expect(menu.message_thread_id).toBe(thread);
+		expect(menu.reply_parameters.message_id).toBe(call.message_id);
+		expect(menu.text).toContain('حالت اتحادیه');
+		expect(menu.text).not.toContain(channel.title);
+		expect(buttons(menu)).toEqual([`ag:check:${active.revision}`, `ag:join:${active.revision}`, 'g:home']);
+	}
+	const menu = t.sends().at(-1);
+	await t.message('/start@shadow_test_bot', { thread: menu.message_thread_id, reply_to_message: menu });
+	expect(t.sends().at(-1).text).toContain('حالت اتحادیه');
+	await t.tap('g:home', menu);
+	expect(t.stored(group.id, menu.message_id).text).toContain('Shadow در گروه');
+	for (const text of ['/start', 'شدو']) {
+		await t.message(text, { chat: otherGroup });
+		expect(t.sends().at(-1).text).toContain('Shadow در گروه');
+		await t.message(text, { chat: dm });
+		expect(buttons(t.sends().at(-1))).toContain('ap:h');
+	}
+	const sends = t.sends().length;
+	await t.message('/start@someone_else');
+	await t.message('please shadow');
+	expect(t.sends()).toHaveLength(sends);
+	await setAllianceGroup(basicGroup);
+	await t.message('Shadow', { chat: basicGroup });
+	expect(t.sends().at(-1).text).toContain('حالت اتحادیه');
+	expect(t.sends().at(-1).message_thread_id).toBeUndefined();
+	await setAllianceGroup(null);
+	await t.message('/start', { chat: basicGroup });
+	expect(t.sends().at(-1).text).toContain('Shadow در گروه');
+});
+
+it('checks membership privately and hands off to the private picker panel only through the owner-bound group menu', async () => {
+	const t = await setup();
+	const active = await setAllianceGroup(group);
+	t.members.set(shadow.id, 'administrator');
+	t.members.set(`${group.id}:${alice.id}`, { status: 'restricted', is_member: true });
+	await t.message('/start');
+	const menu = t.sends().at(-1);
+	const [check, join] = buttons(menu);
+	for (const [user, clicked] of [
+		[bob, menu],
+		[alice, { ...menu, message_thread_id: topic + 1 }],
+		[alice, { ...menu, chat: otherGroup }],
+		[alice, { ...menu, reply_markup: { inline_keyboard: [] } }],
+	]) {
+		t.clear();
+		await t.tap(join, clicked, user);
+		expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
+		expect(t.calls[0].payload).not.toHaveProperty('url');
+	}
+	t.clear();
+	await t.tap(check, menu);
+	expect(t.calls.filter((c) => c.method === 'getChatMember').map((c) => c.payload.chat_id)).toEqual(
+		expect.arrayContaining([channel.id, group.id]),
+	);
+	expect(t.calls.at(-1)).toMatchObject({
+		method: 'answerCallbackQuery',
+		payload: { show_alert: true, text: expect.stringContaining('تأیید شد') },
+	});
+	expect(t.calls.some((c) => ['sendMessage', 'editMessageText'].includes(c.method))).toBe(false);
+	t.members.set(`${channel.id}:${alice.id}`, { status: 'left' });
+	await t.tap(check, menu);
+	expect(t.calls.at(-1).payload.text).toContain('تأیید نشد');
+	t.clear();
+	await t.tap('ap:h', menu);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery']);
+	t.clear();
+	await t.tap(join, menu);
+	expect(t.calls).toEqual([
+		{ method: 'answerCallbackQuery', payload: expect.objectContaining({ url: 'https://t.me/shadow_test_bot?start=alliance_participate' }) },
+	]);
+	await t.message('/start alliance_participate', { chat: dm });
+	const privateMenu = t.sends().at(-1);
+	expect(privateMenu.chat).toEqual(dm);
+	expect(privateMenu.text).toContain('مشارکت در اتحادیه');
+	expect(buttons(privateMenu)).toContain('ap:pick');
+	expect((await readAlliance(db)).active).toEqual(active);
+});
+
+it('rejects buttons from an old activation even when the alliance is reactivated in the same group', async () => {
+	const t = await setup();
+	await setAllianceGroup(group);
+	await t.message('/start');
+	const menu = t.sends().at(-1);
+	const [check, join] = buttons(menu);
+	for (const revisedGroup of [otherGroup, group, null]) {
+		await setAllianceGroup(revisedGroup);
+		for (const action of [check, join]) {
+			t.clear();
+			await t.tap(action, menu);
+			expect(t.calls).toEqual([
+				{
+					method: 'answerCallbackQuery',
+					payload: expect.objectContaining({ show_alert: true, text: expect.stringContaining('دیگر معتبر نیست') }),
+				},
+			]);
+			expect(t.calls[0].payload).not.toHaveProperty('url');
+		}
+	}
 });

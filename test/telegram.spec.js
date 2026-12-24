@@ -124,7 +124,7 @@ describe('handleTelegramUpdate', () => {
 
 		expect(response.status).toBe(200);
 		expect(createBotMock).toHaveBeenCalledWith(fakeEnv);
-		expect(groupChatFeatureMock).toHaveBeenCalledWith(expect.anything());
+		expect(groupChatFeatureMock).toHaveBeenCalledWith(expect.anything(), expect.anything());
 		expect(groupChatFeatureMock.mock.invocationCallOrder[0]).toBeLessThan(startCommandMock.mock.invocationCallOrder[0]);
 		expect(buttonManagerFeatureMock).toHaveBeenCalledWith(expect.anything(), fakeEnv);
 		expect(buttonManagerFeatureMock.mock.invocationCallOrder[0]).toBeLessThan(menuFeatureMock.mock.invocationCallOrder[0]);

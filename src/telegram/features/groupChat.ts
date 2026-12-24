@@ -1,9 +1,13 @@
-import { GrammyError, type Bot, type Context } from 'grammy';
+import { GrammyError, InlineKeyboard, type Bot, type Context } from 'grammy';
 import { isGroup, privateUrl, replyInGroup, sendGroupEcho } from '../services/groupInteractions.js';
 import { isShadowNameCall } from '../utils/shadowName.js';
-import { renderScreen, toast } from '../ui/render.js';
+import { renderScreen, toast, toastAlert } from '../ui/render.js';
 import { sectionKeyboard } from '../ui/buttonSections.js';
 import { groupHomeKeyboard } from '../ui/screens.js';
+import type { Env } from '../../types.js';
+import { ALLIANCE_GROUP_ACTION, ALLIANCE_PARTICIPATION_START } from '../constants/alliance.js';
+import { getAllianceTargets } from '../db/alliance.js';
+import { verifyAllianceMembership } from './allianceParticipation.js';
 
 export function renderGroupHome(ctx: Context) {
 	const visibility = ctx.groupVisibility;
@@ -53,10 +57,54 @@ function echoPrompt(ctx: Context, replyTo = ctx.message?.message_id) {
 	);
 }
 
-export function groupChatFeature(bot: Bot): void {
+export function groupChatFeature(bot: Bot, env: Pick<Env, 'my_database'>): void {
+	const db = env.my_database;
 	const group = bot.filter(isGroup);
-	group.command('start', renderGroupHome);
-	group.on('message:text').filter((ctx) => !ctx.groupInput && isShadowNameCall(ctx), renderGroupHome);
+	async function start(ctx: Context) {
+		const active = await getAllianceTargets(db).catch(() => {
+			console.error('[groupChat] could not load the active alliance');
+			return null;
+		});
+		if (!active || active.group.id !== ctx.chat?.id) return renderGroupHome(ctx);
+		return renderScreen(
+			ctx,
+			'🤝 <b>حالت اتحادیه</b>\n\nدر همین گپ می‌توانید عضویت خود را بررسی کنید؛ نتیجه فقط به خودتان نشان داده می‌شود.\n\nبرای افزودن یا خارج کردن کانال، به بخش مشارکت در گفت‌وگوی خصوصی بروید. فقط کسی که این منو را باز کرده می‌تواند از دکمه‌هایش استفاده کند.',
+			new InlineKeyboard()
+				.text('بررسی عضویت من', `ag:check:${active.revision}`)
+				.primary()
+				.row()
+				.text('مشارکت کانال در گفت‌وگوی خصوصی', `ag:join:${active.revision}`)
+				.success()
+				.row()
+				.text('« منوی عادی گروه', 'g:home')
+				.danger(),
+		);
+	}
+	group.command('start', start);
+	group.on('message:text').filter((ctx) => !ctx.groupInput && isShadowNameCall(ctx), start);
+	group.callbackQuery(ALLIANCE_GROUP_ACTION, async (ctx) => {
+		const [, action, revision] = ctx.match;
+		const current = async () => {
+			const active = await getAllianceTargets(db);
+			return active?.group.id === ctx.chat?.id && active?.revision === revision ? active : null;
+		};
+		const stale = 'این منوی اتحادیه دیگر معتبر نیست. برای باز کردن منوی فعلی /start را بفرستید.';
+		const active = await current();
+		if (!active) return toastAlert(ctx, stale);
+		if (action === 'join') {
+			// Keep the handoff behind the owner check instead of using an unrestricted URL button.
+			await ctx.answerCallbackQuery({ url: `${privateUrl(ctx)}?start=${ALLIANCE_PARTICIPATION_START}` });
+			return;
+		}
+		const eligible = await verifyAllianceMembership(ctx, active, ctx.from.id);
+		if (!(await current())) return toastAlert(ctx, stale);
+		return toastAlert(
+			ctx,
+			eligible
+				? 'عضویت شما در هر دو مقصد اتحادیه تأیید شد.'
+				: 'عضویت شما در هر دو مقصد اتحادیه تأیید نشد. عضویت خود را بررسی کنید یا دوباره امتحان کنید.',
+		);
+	});
 	group.command('help', help);
 	group.command('echo', async (ctx) => {
 		const text = ctx.match.trim();
