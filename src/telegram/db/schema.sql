@@ -94,6 +94,31 @@ CREATE TABLE IF NOT EXISTS chess_games (
 CREATE INDEX IF NOT EXISTS idx_chess_games_chat ON chess_games(chat_id, status);
 CREATE INDEX IF NOT EXISTS idx_chess_games_user ON chess_games(user_id, status);
 
+-- Shared group boards are scoped to their own bot, chat, topic and message.
+CREATE TABLE IF NOT EXISTS chess_group_duels (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	bot_id INTEGER NOT NULL,
+	chat_id INTEGER NOT NULL,
+	thread_id INTEGER NOT NULL,
+	message_id INTEGER,
+	white_id INTEGER NOT NULL,
+	white_name TEXT NOT NULL,
+	black_id INTEGER,
+	black_name TEXT,
+	status TEXT NOT NULL CHECK (status IN ('waiting', 'active', 'finished')),
+	expires_at INTEGER NOT NULL,
+	revision INTEGER NOT NULL DEFAULT 0,
+	game_json TEXT NOT NULL,
+	selected INTEGER,
+	promotion INTEGER,
+	UNIQUE (bot_id, chat_id, message_id),
+	CHECK (black_id IS NULL OR black_id != white_id)
+);
+CREATE INDEX IF NOT EXISTS idx_chess_group_duels_scope
+	ON chess_group_duels (bot_id, chat_id, thread_id, status);
+CREATE INDEX IF NOT EXISTS idx_chess_group_duels_expiry
+	ON chess_group_duels (expires_at) WHERE status = 'waiting';
+
 -- ───────────────────── کپی و زمان‌بندی پست کانال ─────────────────────
 -- هر قانون: «هر پست جدید در کانال مبدأ، پس از N دقیقه در کانال مقصد منتشر شود».
 -- این تأخیر عمدی است تا ادمین کانال مقصد فرصت ویرایش داشته باشد.
