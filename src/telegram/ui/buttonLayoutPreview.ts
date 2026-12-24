@@ -88,7 +88,7 @@ export function layoutTemplate(scope: ButtonScope, section: ButtonSection): Inli
 		case 'queue':
 			return queueKeyboard([], SAMPLE_CHANNEL.channel_id);
 		case 'chess':
-			return chessHomeKeyboard({ hasActiveGame: true, group: scope === 'g', groupStats: true });
+			return chessHomeKeyboard({ hasActiveGame: true, hasDuel: scope === 'g', group: scope === 'g', groupStats: true });
 		case 'chessstats':
 			return sectionKeyboard('chessstats').text('🔙 بازگشت', 'cg:h').danger();
 	}

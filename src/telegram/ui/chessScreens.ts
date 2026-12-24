@@ -1,3 +1,5 @@
+import { GROUP_DUEL_RESUME, GROUP_DUEL_START } from '../constants/groupChess.js';
+import { escapeHtml } from '../../core/text/escape.js';
 import { sectionKeyboard } from './buttonSections.js';
 /**
  * صفحه‌های شطرنج: متن و کیبورد.
@@ -71,7 +73,7 @@ export function levelLabel(level: number): string {
 }
 
 /** خلاصه‌ی تاریخچه‌ی حرکات برای نمایش زیر تخته. */
-export function moveHistoryLine(moves: readonly string[], maxPlies = 10): string {
+export function moveHistoryLine(moves: readonly string[], maxPlies = 10, isolate = false): string {
 	if (moves.length === 0) return 'هنوز حرکتی انجام نشده است.';
 	const shown = moves.slice(-maxPlies);
 	const startNumber = Math.floor((moves.length - shown.length) / 2) + 1;
@@ -79,13 +81,24 @@ export function moveHistoryLine(moves: readonly string[], maxPlies = 10): string
 		const absolute = moves.length - shown.length + index;
 		return absolute % 2 === 0 ? `${Math.floor(absolute / 2) + 1}. ${san}` : san;
 	});
-	return `آخرین حرکات: ${parts.join(' ')}${startNumber > 1 ? ' …' : ''}`;
+	const notation = `${parts.join(' ')}${startNumber > 1 ? ' …' : ''}`;
+	// Chess notation reads left to right inside the Persian sentence.
+	return `آخرین حرکات: ${isolate ? `\u2066${notation}\u2069` : notation}`;
 }
 
 /** تخته به‌صورت متن `<pre>` — از دید سفید (همیشه). */
 export function boardText(position: Position, targets: readonly number[] = [], selected: number | null = null): string {
 	const lines = renderBoardLines(position, { perspective: 'w', targets, selected: selected ?? undefined });
 	return `<pre>${lines.join('\n')}</pre>`;
+}
+
+export interface ChessPlayerNames {
+	white: string;
+	black: string;
+}
+
+export function chessPlayerLine({ white, black }: ChessPlayerNames): string {
+	return `⚪ سفید: <b>${escapeHtml(white)}</b> · ⚫ سیاه: <b>${escapeHtml(black)}</b>`;
 }
 
 export interface GameTextInput {
@@ -96,22 +109,30 @@ export interface GameTextInput {
 	level: number;
 	selected?: number | null;
 	targets?: readonly Move[];
+	players?: ChessPlayerNames;
 }
 
 /** متن صفحه‌ی بازی. */
-export function gameText({ position, game, status, mode, level, selected = null, targets = [] }: GameTextInput): string {
+export function gameText({ position, game, status, mode, level, selected = null, targets = [], players }: GameTextInput): string {
 	const header = mode === 'engine' ? `♟ <b>شطرنج</b> — ${levelLabel(level)}` : '♟ <b>شطرنج</b> — دو نفره';
 
 	const moveNumber = Math.floor(game.moves.length / 2) + 1;
 	const side = position.turn === 'w' ? 'سفید' : 'سیاه';
-	const owner = mode === 'engine' ? (position.turn === 'w' ? '<b>شما</b>' : 'موتور') : `<b>${side}</b>`;
+	const name = players ? escapeHtml(position.turn === 'w' ? players.white : players.black) : side;
+	const owner = mode === 'engine' ? (position.turn === 'w' ? '<b>شما</b>' : 'موتور') : `<b>${name}</b>`;
 
 	// توجه: `targets` مجموعه‌ی حرکت‌هاست؛ برای تخته فقط «خانه‌ی مقصد» لازم است.
 	const targetSquares = targets.map((move) => move.to);
-	const lines = [`${header} · حرکت ${moveNumber}`, `نوبت ${owner} (${side})`, '', boardText(position, targetSquares, selected)];
+	const lines = [
+		`${header} · حرکت ${moveNumber}`,
+		...(players ? [chessPlayerLine(players)] : []),
+		`نوبت ${owner} (${side})`,
+		'',
+		boardText(position, targetSquares, selected),
+	];
 
 	if (status.check) lines.push('⚠️ <b>کیش!</b>');
-	lines.push('', `<i>${moveHistoryLine(game.moves)}</i>`);
+	lines.push('', `<i>${moveHistoryLine(game.moves, 10, true)}</i>`);
 
 	const selectedLabel =
 		selected !== null && position.board[selected] !== 0 ? `${pieceSymbol(position.board[selected]!)} ${squareName(selected)}` : null;
@@ -128,20 +149,34 @@ export function gameText({ position, game, status, mode, level, selected = null,
 }
 
 /** متن پایان بازی */
-export function gameOverText({ position, game, mode }: { position: Position; game: GameLike; mode: string }): string {
+export function gameOverText({
+	position,
+	game,
+	mode,
+	players,
+}: {
+	position: Position;
+	game: GameLike;
+	mode: string;
+	players?: ChessPlayerNames;
+}): string {
 	const result = game.result ?? '1/2-1/2';
-	const winner = winnerLabel(result, mode);
+	const winner =
+		players && result !== '1/2-1/2'
+			? `${escapeHtml(result === '1-0' ? players.white : players.black)} (${winnerLabel(result, mode)})`
+			: winnerLabel(result, mode);
 	const reason = reasonLabel(game.reason);
 	const headline = result === '1/2-1/2' ? '🤝 <b>مساوی</b>' : `🏁 <b>پایان بازی</b> — برنده: ${winner}`;
 
 	return [
 		headline,
+		...(players ? [chessPlayerLine(players)] : []),
 		`دلیل: ${reason}${reason === 'مات' ? '' : ''}`,
 		`نتیجه‌ی رسمی: <code>${result}</code>`,
 		'',
 		boardText(position),
 		'',
-		`<i>${moveHistoryLine(game.moves, 16)}</i>`,
+		`<i>${moveHistoryLine(game.moves, 16, true)}</i>`,
 	]
 		.filter(Boolean)
 		.join('\n');
@@ -157,12 +192,15 @@ export function boardKeyboard({
 	position,
 	selected = null,
 	targets = [],
+	sharedPrefix,
 }: {
+	sharedPrefix?: string;
 	position: Position;
 	selected?: number | null;
 	targets?: readonly Move[];
 }): InlineKeyboard {
 	const kb = new InlineKeyboard();
+	const prefix = sharedPrefix ?? 'cg';
 	const targetMap = new Map(targets.map((move) => [move.to, move]));
 	const selectableSquares = new Set(legalMoves(position).map((move) => move.from));
 
@@ -174,31 +212,32 @@ export function boardKeyboard({
 
 			if (target && selected !== null) {
 				const isCapture = target.captured !== 0 || target.ep === true;
-				kb.text(isCapture ? CAPTURE_TARGET_CELL : MOVE_TARGET_CELL, `cg:m:${selected}-${square}`).success();
+				kb.text(isCapture ? CAPTURE_TARGET_CELL : MOVE_TARGET_CELL, `${prefix}:m:${selected}-${square}`).success();
 			} else if (square === selected) {
-				kb.text('◉', `cg:x`).danger();
+				kb.text('◉', `${prefix}:x`).danger();
 			} else {
-				kb.text(pieceSymbol(piece) ?? EMPTY_CELL, `cg:s:${square}`).style(selectableSquares.has(square) ? 'success' : 'primary');
+				kb.text(pieceSymbol(piece) ?? EMPTY_CELL, `${prefix}:s:${square}`).style(selectableSquares.has(square) ? 'success' : 'primary');
 			}
 			if (file === 7 && rank > 0) kb.row();
 		}
 	}
 
+	if (sharedPrefix) return kb.row().text('🏳 استعفا', `${prefix}:r`).danger().text('📄 PGN', `${prefix}:p`).primary();
 	kb.row().text('↩️ بازگشت', 'cg:u').danger().text('🏳 استعفا', 'cg:r').danger().text('📄 PGN', 'cg:p').primary();
 	kb.row().text('♟ بازی جدید', 'cg:n').success().text('🏠 منو', 'm:h').danger();
 	return kb;
 }
 
 /** کیبورد انتخاب مهره‌ی ترفیع */
-export function promotionKeyboard(from: number, to: number): InlineKeyboard {
+export function promotionKeyboard(from: number, to: number, prefix = 'cg'): InlineKeyboard {
 	return new InlineKeyboard()
-		.text('♕ وزیر', `cg:pr:${from}-${to}-5`)
+		.text('♕ وزیر', `${prefix}:pr:${from}-${to}-5`)
 		.success()
-		.text('♖ رخ', `cg:pr:${from}-${to}-4`)
+		.text('♖ رخ', `${prefix}:pr:${from}-${to}-4`)
 		.success()
-		.text('♗ فیل', `cg:pr:${from}-${to}-3`)
+		.text('♗ فیل', `${prefix}:pr:${from}-${to}-3`)
 		.success()
-		.text('♘ اسب', `cg:pr:${from}-${to}-2`)
+		.text('♘ اسب', `${prefix}:pr:${from}-${to}-2`)
 		.success();
 }
 
@@ -206,10 +245,12 @@ export function promotionKeyboard(from: number, to: number): InlineKeyboard {
 export function chessHomeText({
 	stats,
 	activeGame,
+	hasDuel = false,
 	group = false,
 }: {
 	stats?: ChessStatsLike | null;
 	activeGame?: { game: GameRecord } | null;
+	hasDuel?: boolean;
 	group?: boolean;
 }): string {
 	const lines = [
@@ -217,13 +258,20 @@ export function chessHomeText({
 		'',
 		'یک حالت بازی انتخاب کنید:',
 		'• 🤖 <b>با موتور</b> — چهار سطح سختی',
-		group ? '• 👥 <b>کنترل هر دو رنگ</b> — فقط بازکنندهٔ منو می‌تواند حرکت کند.' : '• 👥 <b>دو نفره</b> — روی یک صفحه',
+		...(group
+			? [
+					'• 👥 <b>دو نفره در گروه</b>: یک نفر دیگر به دعوت می‌پیوندد و نوبتی بازی می‌کنید.',
+					'• ♟ <b>کنترل هر دو رنگ</b>: فقط خودتان روی تخته بازی می‌کنید.',
+				]
+			: ['• 👥 <b>دو نفره</b> — روی یک صفحه']),
 	];
 
 	if (activeGame) {
 		const moveNumber = Math.floor(activeGame.game.moves.length / 2) + 1;
 		lines.push('', `▶️ یک بازی نیمه‌تمام دارید (حرکت ${moveNumber}).`);
 	}
+
+	if (group && hasDuel) lines.push('', '▶️ یک بازی دونفرهٔ فعال در همین موضوع دارید.');
 
 	if (stats && stats.played > 0) {
 		lines.push('', `🏆 برد: <b>${stats.wins}</b> • 🤝 مساوی: <b>${stats.draws}</b> • 💀 باخت: <b>${stats.losses}</b>`);
@@ -235,10 +283,12 @@ export function chessHomeText({
 /** کیبورد خانه‌ی شطرنج */
 export function chessHomeKeyboard({
 	hasActiveGame,
+	hasDuel,
 	group = false,
 	groupStats = false,
-}: { hasActiveGame?: boolean; group?: boolean; groupStats?: boolean } = {}): InlineKeyboard {
+}: { hasActiveGame?: boolean; hasDuel?: boolean; group?: boolean; groupStats?: boolean } = {}): InlineKeyboard {
 	const kb = sectionKeyboard('chess');
+	if (group && hasDuel) kb.text('▶️ ادامهٔ بازی دونفره', GROUP_DUEL_RESUME).success().row();
 	if (hasActiveGame) kb.text('▶️ ادامه‌ی بازی', 'cg:resume').success().row();
 	kb.text(`${LEVEL_ICONS[1]} ${ENGINE_LEVELS[1]!.label}`, 'cg:l:1')
 		.success()
@@ -253,6 +303,7 @@ export function chessHomeKeyboard({
 		.text(group ? '👥 کنترل هر دو رنگ' : '👥 دو نفره', 'cg:l:0')
 		.success()
 		.row();
+	if (group) kb.text('👥 دو نفره در گروه', GROUP_DUEL_START).success().row();
 	if (!group || groupStats) kb.text('📊 آمار', 'cg:stats').primary();
 	return kb.text('🏠 منو', 'm:h').danger();
 }
