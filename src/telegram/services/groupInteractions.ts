@@ -1,6 +1,8 @@
 import { findManualAlbum } from '../db/postQueue.js';
 import type { Context, MiddlewareFn } from 'grammy';
 import type { Env } from '../../types.js';
+import { ALLIANCE_GROUP_ACTION } from '../constants/alliance.js';
+import { getAllianceTargets } from '../db/alliance.js';
 import { GROUP_DUEL_ACTION, GROUP_DUEL_RESUME, GROUP_DUEL_START } from '../constants/groupChess.js';
 import { findDuel, type GroupDuel } from '../db/groupChess.js';
 import { Role } from '../constants/roles.js';
@@ -44,6 +46,7 @@ export function groupCallbackVisible(ctx: Context, data: string): boolean {
 	const feature = callbackFeature(data);
 	return (
 		(GROUP_CALLBACK.test(data) ||
+			ALLIANCE_GROUP_ACTION.test(data) ||
 			GROUP_DUEL_ACTION.test(data) ||
 			data === GROUP_DUEL_START ||
 			data === GROUP_DUEL_RESUME ||
@@ -174,17 +177,18 @@ export function gateGroupInteractions(env: Pick<Env, 'my_database' | 'FOUNDER_TE
 			const message = ctx.callbackQuery.message;
 			const data = ctx.callbackQuery.data;
 			const protectedAction = Boolean(data && PROTECTED_CALLBACK.test(data));
+			const allianceAction = Boolean(data && ALLIANCE_GROUP_ACTION.test(data));
 			const duelAction = data?.match(GROUP_DUEL_ACTION);
 			const duelMenu = data === GROUP_DUEL_START || data === GROUP_DUEL_RESUME;
-			if (data && !protectedAction && !duelAction && !duelMenu && !GROUP_CALLBACK.test(data)) {
+			if (data && !protectedAction && !allianceAction && !duelAction && !duelMenu && !GROUP_CALLBACK.test(data)) {
 				return void (await ctx.answerCallbackQuery({ text: PRIVATE_NOTICE }).catch(() => {}));
 			}
 			if (!message || message.date === 0 || message.from?.id !== ctx.me.id || !data) {
 				return void (await ctx.answerCallbackQuery({ text: OWNER_NOTICE }).catch(() => {}));
 			}
-			// Privileged and shared-chess actions must be on the actual keyboard Telegram supplied.
+			// Sensitive group actions must be on the actual keyboard Telegram supplied.
 			if (
-				(protectedAction || duelAction || duelMenu) &&
+				(protectedAction || allianceAction || duelAction || duelMenu) &&
 				!message.reply_markup?.inline_keyboard.some((row) =>
 					row.some((button) => 'callback_data' in button && button.callback_data === data),
 				)
@@ -250,7 +254,19 @@ export function gateGroupInteractions(env: Pick<Env, 'my_database' | 'FOUNDER_TE
 		};
 		if (parent?.from?.id === ctx.me.id) {
 			if (threadOf(parent) !== threadId || parent.chat.id !== chat.id) return;
-			if (hasCommand && command !== 'cancel') return;
+			if (hasCommand && command !== 'cancel') {
+				// An addressed /start reply may open the active alliance menu; it is not prompt input.
+				if (command !== 'start' || message.forward_origin) return;
+				try {
+					if ((await getAllianceTargets(db))?.group.id === chat.id && (await loadGroupVisibility(ctx, db))) {
+						await checkManager(ctx);
+						return next();
+					}
+				} catch {
+					console.error('[groupInteractions] could not load the active alliance');
+				}
+				return;
+			}
 			const key = { botId: ctx.me.id, chatId: chat.id, threadId, messageId: parent.message_id };
 			try {
 				const prompt = await findGroupInput(db, key, user.id, Date.now());
