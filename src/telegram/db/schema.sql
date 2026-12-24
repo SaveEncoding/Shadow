@@ -35,6 +35,29 @@ CREATE TABLE IF NOT EXISTS bot_settings (
   updated_at TEXT DEFAULT (CURRENT_TIMESTAMP)
 );
 
+-- Alliance participation is separate from regular channels and scoped to one activation.
+CREATE TABLE IF NOT EXISTS alliance_participants (
+	id TEXT NOT NULL PRIMARY KEY,
+	revision TEXT NOT NULL,
+	channel_id INTEGER NOT NULL,
+	title TEXT NOT NULL,
+	submitter_id INTEGER NOT NULL,
+	added_at INTEGER NOT NULL,
+	UNIQUE (revision, channel_id)
+);
+CREATE INDEX IF NOT EXISTS idx_alliance_participants_list ON alliance_participants (revision, added_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_alliance_participants_submitter ON alliance_participants (revision, submitter_id, added_at DESC, id);
+CREATE TABLE IF NOT EXISTS alliance_participation_drafts (
+	user_id INTEGER PRIMARY KEY,
+	id TEXT NOT NULL,
+	revision TEXT NOT NULL,
+	request_id INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL,
+	channel_id INTEGER,
+	remove_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_alliance_participation_drafts_expiry ON alliance_participation_drafts (expires_at);
+
 -- Channels registered by users (via forwarding a post from their channel).
 -- One row per channel — not per admin — so title/username/owner stay single-sourced.
 CREATE TABLE IF NOT EXISTS channels (
