@@ -8,6 +8,7 @@ import { channelsFeature } from './features/channels.js';
 import { echo } from './features/echoFun.js';
 import { setErrorLogCommand } from './commands/setErrorLog.js';
 import { adminPanelFeature } from './features/adminPanel.js';
+import { allianceFeature } from './features/alliance.js';
 import { channelSuffixFeature } from './features/channelSuffix.js';
 import { groupChatFeature } from './features/groupChat.js';
 import { buttonManagerFeature } from './features/buttonManager.js';
@@ -39,6 +40,7 @@ const FEATURES: Array<(bot: Bot, env: Env) => void | Promise<void>> = [
 	(bot, env) => buttonManagerFeature(bot, env),
 	(bot) => groupChatFeature(bot),
 	(bot, env) => startCommand(bot, env),
+	(bot, env) => allianceFeature(bot, env),
 	(bot, env) => menuFeature(bot, env),
 	(bot, env) => setErrorLogCommand(bot, env),
 	(bot, env) => adminPanelFeature(bot, env),
