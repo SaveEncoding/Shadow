@@ -3,6 +3,7 @@ import type { ChatAdministratorRights, ChatMember } from 'grammy/types';
 import type { Env } from '../../types.js';
 import { escapeHtml } from '../../core/text/escape.js';
 import { resolveFounderId } from '../config.js';
+import { ALLIANCE_PARTICIPATION_START } from '../constants/alliance.js';
 import { getAllianceTargets, type AllianceChat, type AllianceTargets } from '../db/alliance.js';
 import {
 	applyParticipationDraft,
@@ -46,7 +47,7 @@ const belongs = (member: ChatMember) => admin(member) || member.status === 'memb
 const label = (channel: AllianceChat) => `<b>${escapeHtml(channel.title)}</b>  <code>${channel.id}</code>`;
 const status = (ctx: Context, text: string) => (ctx.callbackQuery ? toastAlert(ctx, text) : ctx.reply(text));
 
-async function verifyMembership(ctx: Context, targets: AllianceTargets, userId: number): Promise<boolean> {
+export async function verifyAllianceMembership(ctx: Context, targets: AllianceTargets, userId: number): Promise<boolean> {
 	try {
 		const checks = await Promise.all(
 			[targets.channel.id, targets.group.id].map(async (id) => {
@@ -84,7 +85,7 @@ export function allianceParticipationFeature(bot: Bot, env: Pick<Env, 'my_databa
 		if (!active) return renderScreen(ctx, `${HEAD}\n\n${CLOSED}`, kb.text('« منوی اصلی', 'm:h').danger());
 		const userId = ctx.from!.id;
 		const isFounder = userId === founder;
-		const canView = isFounder || (await verifyMembership(ctx, active, userId));
+		const canView = isFounder || (await verifyAllianceMembership(ctx, active, userId));
 		if (!canView) {
 			kb.text('انصراف یک کانال از اتحادیه', 'ap:pick').danger().row();
 			return renderScreen(ctx, `${HEAD}\n\n${notice}${NEED_MEMBERSHIP}`, kb.text('« منوی اصلی', 'm:h').danger());
@@ -109,6 +110,7 @@ export function allianceParticipationFeature(bot: Bot, env: Pick<Env, 'my_databa
 		return renderScreen(ctx, `${HEAD}\n\n${notice}<b>${title}</b>\n${list}\n\nاین بخش هنوز پستی منتشر نمی‌کند.`, kb);
 	}
 
+	dm.command('start', (ctx, next) => (ctx.match === ALLIANCE_PARTICIPATION_START ? home(ctx) : next()));
 	dm.command('alliance_join', (ctx) => home(ctx));
 	dm.callbackQuery('ap:h', (ctx) => home(ctx));
 	dm.callbackQuery(/^ap:p:(\d{1,6})$/, (ctx) => home(ctx, Number(ctx.match[1])));
@@ -156,7 +158,7 @@ export function allianceParticipationFeature(bot: Bot, env: Pick<Env, 'my_databa
 		const existing = await findAllianceParticipant(db, active.revision, { channelId: shared.chat_id });
 		const target = await verifyChannel(ctx, shared.chat_id, ctx.from.id, !existing);
 		if (!target) return ctx.reply(NEED_ADMIN);
-		if (!existing && !(await verifyMembership(ctx, active, ctx.from.id))) return ctx.reply(NEED_MEMBERSHIP);
+		if (!existing && !(await verifyAllianceMembership(ctx, active, ctx.from.id))) return ctx.reply(NEED_MEMBERSHIP);
 		if (!(await selectParticipationChannel(db, draft, target.id, existing?.id ?? null, Date.now()))) return;
 		await ctx.reply('کانال انتخاب شد. برای اعمال تغییر، تأیید کنید.', { reply_markup: REMOVE_KEYBOARD });
 		const prompt = existing
@@ -182,7 +184,7 @@ export function allianceParticipationFeature(bot: Bot, env: Pick<Env, 'my_databa
 		if (draft.channel_id === null || draft.expires_at <= Date.now() || active?.revision !== draft.revision) return status(ctx, STALE);
 		const [channel, membership] = await Promise.all([
 			verifyChannel(ctx, draft.channel_id, ctx.from.id, !draft.remove_id),
-			draft.remove_id ? true : verifyMembership(ctx, active, ctx.from.id),
+			draft.remove_id ? true : verifyAllianceMembership(ctx, active, ctx.from.id),
 		]);
 		if (!membership) return status(ctx, NEED_MEMBERSHIP);
 		if (!channel) return status(ctx, NEED_ADMIN);
