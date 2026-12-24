@@ -858,3 +858,204 @@ it('keeps the group preview and Exit owner-bound and cancels the pending label f
 	await t.message('نباید ذخیره شود', { ...act, reply_to_message: prompt });
 	expect((await getButtonLayout(db, 'g', 'suffix')).layout.revision).toBe(0);
 });
+
+async function openDuelInvite(t, opts) {
+	await t.message('/chess', opts);
+	const menu = t.sends().at(-1);
+	await t.tap('cg:duel', menu, opts?.user ?? alice);
+	return { menu, invite: t.sends().at(-1) };
+}
+
+const duelAction = (m, action) => buttons(m).find((data) => data?.replace(/^cg:d:\d+:/, '') === action);
+const duelRow = (m) =>
+	db.prepare('SELECT * FROM chess_group_duels WHERE chat_id = ? AND message_id = ?').bind(m.chat.id, m.message_id).first();
+
+it('runs a two-player game on one group message with separate seats, turns, and PGN', async () => {
+	const t = await setup();
+	const opponent = { ...bob, first_name: '<Bob>&' };
+	const { menu, invite } = await openDuelInvite(t);
+	const current = () => t.stored(invite.chat.id, invite.message_id);
+	expect(buttons(menu)).toEqual(expect.arrayContaining(['cg:l:0', 'cg:l:1', 'cg:l:4', 'cg:duel']));
+	expect(invite.message_id).not.toBe(menu.message_id);
+	expect(invite.message_thread_id).toBe(topic);
+	expect(invite.reply_parameters.message_id).toBe(menu.message_id);
+	expect(invite.text).toContain('منتظر بازیکن سیاه');
+	expect(buttons(invite)).toEqual(['cg:d:0:j', 'cg:d:0:c']);
+	const tap = (action, user = alice, m = current()) => t.tap(duelAction(m, action), m, user);
+	t.clear();
+	await tap('j');
+	await tap('c', opponent);
+	await t.tap('cg:l:1', menu, opponent);
+	expect(t.calls.map((c) => c.method)).toEqual(Array(3).fill('answerCallbackQuery'));
+	expect((await duelRow(invite)).status).toBe('waiting');
+
+	await tap('j', opponent);
+	expect(current().text).toContain('Alice');
+	expect(current().text).toContain('&lt;Bob&gt;&amp;');
+	expect(current().text).toContain('نوبت <b>Alice</b>');
+	const start = current();
+	expect(buttons(start)).not.toContain('cg:u');
+	expect(buttons(start).every((data) => new TextEncoder().encode(data).length <= 64)).toBe(true);
+	t.clear();
+	await tap('s:12', founder);
+	await tap('s:12', opponent);
+	expect(t.calls.map((c) => c.method)).toEqual(Array(2).fill('answerCallbackQuery'));
+	await tap('s:12');
+	const firstSelection = current();
+	await tap('m:12-28', opponent);
+	expect(current().text).not.toContain('1. e4');
+	await tap('m:12-28');
+	expect(current().text).toContain('نوبت <b>&lt;Bob&gt;&amp;</b>');
+	await tap('m:12-28', alice, firstSelection);
+	await tap('s:52', alice);
+	await tap('s:52', opponent);
+	await tap('m:52-36', opponent);
+	expect(current().text).toContain('نوبت <b>Alice</b>');
+	expect(JSON.parse((await duelRow(invite)).game_json).moves).toEqual(['e4', 'e5']);
+	await tap('r', opponent); // Black resigns even though it is White's turn.
+	expect(current().text).toContain('برنده: Alice (سفید)');
+	expect(buttons(current())).toEqual([expect.stringMatching(/^cg:d:\d+:p$/)]);
+	await tap('p', opponent);
+	const pgn = t.sends().at(-1);
+	expect(pgn.message_thread_id).toBe(topic);
+	expect(pgn.reply_parameters.message_id).toBe(invite.message_id);
+	expect(pgn.text).toContain('[White "Alice"]');
+	expect(pgn.text).toContain('[Black "&lt;Bob&gt;&amp;"]');
+	expect(pgn.text).toContain('1. e4 e5 1-0');
+	expect(pgn.reply_markup).toBeUndefined();
+	expect(await db.prepare('SELECT COUNT(*) AS n FROM chess_games').first('n')).toBe(0);
+});
+
+it('keeps shared callbacks on the exact board, with group visibility and solo ownership unchanged', async () => {
+	const t = await setup();
+	const { setGroupVisibility } = await import('../src/telegram/db/groupVisibility.js');
+	const { menu, invite } = await openDuelInvite(t);
+	const join = duelAction(invite, 'j');
+	t.clear();
+	await t.tap(join, { ...invite, ...topicFields(topic + 1) }, bob);
+	await t.tap(join, { ...invite, chat: otherGroup }, bob);
+	await t.tap(join, { ...invite, message_id: menu.message_id }, bob);
+	await t.tap(join, { ...invite, reply_markup: undefined }, bob);
+	await t.tap(join, { ...invite, from: { ...shadow, id: shadow.id + 10 } }, bob);
+	await t.tap(join, invite, { ...bob, is_bot: true });
+	expect(t.calls.map((c) => c.method)).toEqual(Array(5).fill('answerCallbackQuery'));
+	expect((await duelRow(invite)).status).toBe('waiting');
+	await setGroupVisibility(db, 'chess', false);
+	await t.tap(join, invite, bob);
+	expect((await duelRow(invite)).status).toBe('waiting');
+	await setGroupVisibility(db, 'chess', true);
+	await t.tap(join, invite, bob);
+	const board = t.stored(group.id, invite.message_id);
+	await setGroupVisibility(db, 'chess', false);
+	await t.tap(duelAction(board, 's:12'), board, alice);
+	expect((await duelRow(invite)).revision).toBe(1);
+	await setGroupVisibility(db, 'chess', true);
+	t.clear();
+	await t.tap('cg:l:1', menu, bob);
+	await t.tap('g:home', board, alice);
+	await t.tap('cg:s:12', board, bob);
+	expect(t.calls.map((c) => c.method)).toEqual(Array(3).fill('answerCallbackQuery'));
+	await t.tap('cg:l:1', menu, alice);
+	expect((await duelRow(invite)).status).toBe('active');
+	expect(await db.prepare('SELECT mode FROM chess_games').first('mode')).toBe('engine');
+	await t.message('/chess', { chat: dm });
+	expect(buttons(t.sends().at(-1))).not.toContain('cg:duel');
+});
+
+it('has one waiting invitation and one active game per player and topic, even for overlapping requests', async () => {
+	const t = await setup();
+	await db.prepare('DROP TABLE chess_group_duels').run(); // Verify a deployed database without the new table.
+	await t.message('/chess');
+	const menu = t.sends().at(-1);
+	await Promise.all([t.tap('cg:duel', menu), t.tap('cg:duel', menu)]);
+	expect(t.sends()).toHaveLength(2);
+	const invite = t.sends().at(-1);
+	const other = (await openDuelInvite(t, { user: founder })).invite;
+	await Promise.all([t.tap(duelAction(invite, 'j'), invite, bob), t.tap(duelAction(other, 'j'), other, bob)]);
+	const rows = (await db.prepare('SELECT * FROM chess_group_duels ORDER BY id').all()).results;
+	expect(rows.filter((r) => r.status === 'active').map((r) => r.black_id)).toEqual([bob.id]);
+	const waiting = rows.find((r) => r.status === 'waiting');
+	const waitingMsg = t.stored(group.id, waiting.message_id);
+	await t.tap(duelAction(waitingMsg, 'c'), waitingMsg, waiting.white_id === alice.id ? alice : founder);
+	expect(await duelRow(waitingMsg)).toBeNull();
+	expect(t.stored(group.id, waiting.message_id).text).toContain('لغو شد');
+	const newTopic = (await openDuelInvite(t, { thread: topic + 1 })).invite;
+	await t.tap(duelAction(newTopic, 'j'), newTopic, bob);
+	expect((await duelRow(newTopic)).black_id).toBe(bob.id);
+});
+
+it('expires unused challenges and lets either player revive the same active board after idle cleanup', async () => {
+	const t = await setup();
+	const { invite } = await openDuelInvite(t);
+	t.time.mockReturnValue(now + 300_000);
+	await t.tap(duelAction(invite, 'j'), invite, bob);
+	expect((await duelRow(invite)).status).toBe('waiting');
+	await t.cron();
+	expect(await duelRow(invite)).toBeNull();
+	expect(buttons(t.stored(group.id, invite.message_id))).toEqual([]);
+	const live = (await openDuelInvite(t, { chat: basicGroup })).invite;
+	await t.tap(duelAction(live, 'j'), live, bob);
+	t.time.mockReturnValue(now + 600_000);
+	await t.cron();
+	expect(buttons(t.stored(basicGroup.id, live.message_id))).toEqual([]);
+	await t.message('/chess', { chat: basicGroup, user: founder });
+	expect(buttons(t.sends().at(-1))).not.toContain('cg:duel:resume');
+	for (const user of [bob, alice]) {
+		await t.message('/chess', { chat: basicGroup, user });
+		const ownMenu = t.sends().at(-1);
+		expect(buttons(ownMenu)).toContain('cg:duel:resume');
+		t.clear();
+		await t.tap('cg:duel:resume', ownMenu, user);
+		expect(t.calls.filter((c) => c.method === 'editMessageText').map((c) => c.payload.message_id)).toEqual([live.message_id]);
+		expect(t.calls.some((c) => c.method === 'sendMessage')).toBe(false);
+	}
+	const board = t.stored(basicGroup.id, live.message_id);
+	await t.tap(duelAction(board, 's:12'), board);
+	expect((await duelRow(live)).selected).toBe(12);
+});
+
+it('gates promotion by turn and revision, applying only one move on a double-click', async () => {
+	const t = await setup();
+	const { newGame } = await import('../src/core/chess/game.js');
+	const { invite } = await openDuelInvite(t);
+	await db
+		.prepare('UPDATE chess_group_duels SET game_json = ? WHERE message_id = ?')
+		.bind(JSON.stringify(newGame('7k/P7/8/8/8/8/8/7K w - - 0 1')), invite.message_id)
+		.run();
+	const board = () => t.stored(group.id, invite.message_id);
+	await t.tap(duelAction(invite, 'j'), invite, bob);
+	await t.tap(duelAction(board(), 's:48'), board());
+	await t.tap(duelAction(board(), 'm:48-56'), board());
+	const promotion = board();
+	expect(promotion.text).toContain('ترفیع');
+	const queen = duelAction(promotion, 'pr:48-56-5');
+	await t.tap(queen, promotion, bob);
+	expect(JSON.parse((await duelRow(invite)).game_json).moves).toEqual([]);
+	await Promise.all([t.tap(queen, promotion), t.tap(queen, promotion)]);
+	expect(JSON.parse((await duelRow(invite)).game_json).moves).toEqual(['a8=Q+']);
+	expect(board().text).toContain('نوبت <b>Bob</b>');
+});
+
+it('ends the shared game on checkmate and frees both players to start again', async () => {
+	const t = await setup();
+	const { invite } = await openDuelInvite(t);
+	const board = () => t.stored(group.id, invite.message_id);
+	const tap = (action, user) => t.tap(duelAction(board(), action), board(), user);
+	await tap('j', bob);
+	for (const [from, to, user] of [
+		[13, 21, alice], // f3
+		[52, 36, bob], // ...e5
+		[14, 30, alice], // g4
+		[59, 31, bob], // ...Qh4#
+	]) {
+		await tap(`s:${from}`, user);
+		await tap(`m:${from}-${to}`, user);
+	}
+	const row = await duelRow(invite);
+	expect(row.status).toBe('finished');
+	expect(JSON.parse(row.game_json)).toMatchObject({ result: '0-1', reason: 'checkmate', moves: ['f3', 'e5', 'g4', 'Qh4#'] });
+	expect(board().text).toContain('برنده: Bob (سیاه)');
+	const next = (await openDuelInvite(t, { user: bob })).invite;
+	await t.tap(duelAction(next, 'j'), next, alice);
+	expect((await duelRow(next)).status).toBe('active');
+});
