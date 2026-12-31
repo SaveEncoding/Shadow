@@ -1,6 +1,7 @@
 import { Bot, Context, NextFunction } from 'grammy';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Env } from '../types.js';
+import { installRateLimitRetry } from './services/apiRateLimit.js';
 import { gateIdleKeyboardCallbacks, trackIdleKeyboards } from './services/idleKeyboards.js';
 import { gateGroupInteractions } from './services/groupInteractions.js';
 import { UserService } from './services/userService.js';
@@ -21,6 +22,8 @@ export function createBot(env: Env): Bot {
 	}
 
 	const bot = new Bot(env.TELEGRAM_TOKEN);
+	// First in the chain, so a 429 is retried before any other transformer sees it.
+	installRateLimitRetry(bot.api);
 	trackIdleKeyboards(bot.api, env);
 	bot.use(gateGroupInteractions(env));
 	bot.use(gateIdleKeyboardCallbacks(env));
