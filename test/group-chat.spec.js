@@ -39,6 +39,8 @@ async function setup({ oldSchema = false } = {}) {
 	let sequence = 100;
 	let updateId = 0;
 	let failEdit = false;
+	// method -> retry_after; the next call of that method answers 429 instead of running.
+	const rateLimits = new Map();
 	const stored = (c, m) => messages.get(`${c}:${m}`);
 	const save = (m) => messages.set(`${m.chat.id}:${m.message_id}`, m);
 	vi.stubGlobal(
@@ -47,6 +49,16 @@ async function setup({ oldSchema = false } = {}) {
 			const method = String(url).split('/').pop();
 			const payload = JSON.parse(init.body);
 			calls.push({ method, payload });
+			if (rateLimits.has(method)) {
+				const retryAfter = rateLimits.get(method);
+				rateLimits.delete(method);
+				return Response.json({
+					ok: false,
+					error_code: 429,
+					description: `Too Many Requests: retry after ${retryAfter}`,
+					parameters: { retry_after: retryAfter },
+				});
+			}
 			let result = true;
 			if (method === 'getMe') result = shadow;
 			if (method === 'getChat') result = chats.get(payload.chat_id);
@@ -134,6 +146,12 @@ async function setup({ oldSchema = false } = {}) {
 		members,
 		failNextEdit: () => {
 			failEdit = true;
+		},
+		rateLimitNextEdit: (retryAfter = 0) => {
+			rateLimits.set('editMessageText', retryAfter);
+		},
+		rateLimitNextSend: (retryAfter = 0) => {
+			rateLimits.set('sendMessage', retryAfter);
 		},
 	};
 }
@@ -1062,6 +1080,61 @@ it('ends the shared game on checkmate and frees both players to start again', as
 	const next = (await openDuelInvite(t, { user: bob })).invite;
 	await t.tap(duelAction(next, 'j'), next, alice);
 	expect((await duelRow(next)).status).toBe('active');
+});
+
+it('retries a rate-limited screen edit instead of dropping the new screen', async () => {
+	const t = await setup();
+	await t.message('/start@shadow_test_bot');
+	const menu = t.sends().at(-1);
+	t.clear();
+	t.rateLimitNextEdit(0);
+	await t.tap('g:help', menu);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery', 'editMessageText', 'editMessageText']);
+	expect(t.stored(group.id, menu.message_id).text).toContain('راهنمای Shadow');
+	expect(t.calls.some((c) => c.method === 'sendMessage')).toBe(false);
+});
+
+it('keeps the current screen when Telegram asks for a wait longer than one update can hold', async () => {
+	const t = await setup();
+	await t.message('/start@shadow_test_bot');
+	const menu = t.sends().at(-1);
+	t.clear();
+	t.rateLimitNextEdit(20);
+	await t.tap('g:help', menu);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery', 'editMessageText']);
+	expect(t.calls.some((c) => c.method === 'sendMessage')).toBe(false);
+	expect(t.stored(group.id, menu.message_id).text).toContain('Shadow در گروه');
+});
+
+it('delivers the fallback screen when Telegram rate-limits the send itself', async () => {
+	const t = await setup();
+	await t.message('/start@shadow_test_bot');
+	const menu = t.sends().at(-1);
+	t.clear();
+	t.failNextEdit();
+	t.rateLimitNextSend(0);
+	await t.tap('g:help', menu);
+	expect(t.calls.map((c) => c.method)).toEqual(['answerCallbackQuery', 'editMessageText', 'sendMessage', 'sendMessage']);
+	const screen = t.sends().at(-1);
+	expect(screen.message_id).not.toBe(menu.message_id);
+	expect(screen.text).toContain('راهنمای Shadow');
+});
+
+it('asks a rate-limited chess player for another tap instead of pointing them at /chess', async () => {
+	const t = await setup();
+	const { invite } = await openDuelInvite(t);
+	await t.tap(duelAction(invite, 'j'), invite, bob);
+	const board = () => t.stored(group.id, invite.message_id);
+	const before = board().text;
+	t.clear();
+	t.rateLimitNextEdit(20);
+	await t.tap(duelAction(board(), 's:12'), board(), alice);
+	expect(t.calls.map((c) => c.method)).toEqual(['editMessageText', 'answerCallbackQuery']);
+	expect(t.calls.at(-1).payload.text).toContain('محدودیت نرخ');
+	expect(t.calls.at(-1).payload.text).not.toContain('/chess');
+	expect(board().text).toBe(before);
+	// The selection is already saved, so the next tap continues from the same board.
+	expect((await duelRow(invite)).selected).toBe(12);
 });
 
 const setAllianceGroup = async (chat) => {
