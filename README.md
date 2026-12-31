@@ -145,6 +145,7 @@ npm test
 - [x] Removing dead and unused code (old and incompatible version of channel management, wrong imports with upper/lower case)
 - [x] Webhook Secret validation (prevents processing of fake updates that do not come from Telegram)
 - [x] Global error handling system (`withErrorHandling`, throttling error reporting with KV, `UserFacingError`/`CriticalError` classes)
+- [x] Telegram rate limits: a `429` is retried once after `retry_after` at the API layer, and a rate-limited screen edit keeps the current message instead of sending a duplicate
 - [x] Fix "body already used" bug in webhook error reporting path (clone `request` before it is consumed by handler)
 - [x] Cache bot instance at the level isolate, instead of building from scratch on every request
 - [x] `FEATURES` structure in `main-tel.ts` to add new features without cluttering the main file

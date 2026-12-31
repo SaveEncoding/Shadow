@@ -13,6 +13,7 @@ import {
 	saveDuel,
 	type GroupDuel,
 } from '../db/groupChess.js';
+import { rateLimitWaitMs } from '../services/apiRateLimit.js';
 import { groupReplyOptions, groupThread, isGroup, replyInGroup } from '../services/groupInteractions.js';
 import { keyboardIdleMs, type IdleKeyboardEnv } from '../services/idleKeyboards.js';
 import { boardKeyboard, chessPlayerLine, gameOverText, gameText, promotionKeyboard } from '../ui/chessScreens.js';
@@ -21,6 +22,9 @@ import { prepareKeyboard, toast } from '../ui/render.js';
 const MAX_INVITE_MS = 5 * 60_000;
 const RESUME_NOTICE = 'برای باز کردن دوبارهٔ تخته، /chess را بفرستید و «ادامهٔ بازی دونفره» را بزنید.';
 const STALE_NOTICE = 'این دکمه قدیمی است. ' + RESUME_NOTICE;
+/** The board is the only shared state; a rate limit means "try again", not "start over". */
+const rateLimitNotice = (waitMs: number) =>
+	`⏳ تلگرام ${Math.max(1, Math.ceil(waitMs / 1000))} ثانیه محدودیت نرخ گذاشته. بعد از آن دوباره بزنید تا تخته به‌روز شود.`;
 const player = (from: NonNullable<Context['from']>) => ({
 	id: from.id,
 	name: from.first_name.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').trim() || from.username || 'بازیکن',
@@ -72,32 +76,46 @@ export function groupDuelScreen(duel: GroupDuel) {
 	};
 }
 
-async function editBoard(ctx: Context, messageId: number, text: string, keyboard?: InlineKeyboard) {
+export type BoardEditResult =
+	| { status: 'edited' }
+	| { status: 'missing' }
+	/** Telegram's per-chat rate limit is still in place; the board was not touched. */
+	| { status: 'busy'; waitMs: number }
+	| { status: 'retry' };
+
+async function editBoard(ctx: Context, messageId: number, text: string, keyboard?: InlineKeyboard): Promise<BoardEditResult> {
 	// Never use the normal edit-or-reply fallback: the shared permission belongs to one message only.
 	try {
 		await ctx.api.editMessageText(ctx.chat!.id, messageId, text, {
 			parse_mode: 'HTML',
 			reply_markup: keyboard ? await prepareKeyboard(ctx, keyboard) : { inline_keyboard: [] },
 		});
-		return 'edited';
+		return { status: 'edited' };
 	} catch (err) {
 		if (err instanceof GrammyError && err.error_code === 400) {
-			if (/message is not modified/i.test(err.description)) return 'edited';
-			if (/message to edit not found/i.test(err.description)) return 'missing';
+			if (/message is not modified/i.test(err.description)) return { status: 'edited' };
+			if (/message to edit not found/i.test(err.description)) return { status: 'missing' };
+		}
+		const waitMs = rateLimitWaitMs(err);
+		if (waitMs !== null) {
+			console.warn('[groupChess] rate limited while updating the shared board');
+			return { status: 'busy', waitMs };
 		}
 		console.warn('[groupChess] could not edit shared board');
-		return 'retry';
+		return { status: 'retry' };
 	}
 }
 
 async function showDuel(ctx: Context, db: D1Database, duel: GroupDuel) {
 	const screen = groupDuelScreen(duel);
 	const result = await editBoard(ctx, duel.message.messageId, screen.text, screen.keyboard);
-	if (result === 'missing' && duel.status === 'active') {
+	if (result.status === 'missing' && duel.status === 'active') {
 		const discarded = await discardMissingDuel(db, duel);
 		return toast(ctx, discarded ? 'پیام بازی در دسترس نیست. می‌توانید یک بازی جدید بسازید.' : RESUME_NOTICE);
 	}
-	if (result === 'edited') return void (await ctx.answerCallbackQuery().catch(() => {}));
+	if (result.status === 'edited') return void (await ctx.answerCallbackQuery().catch(() => {}));
+	// The move is already saved; only the board is stale, so ask for another tap instead of a new game.
+	if (result.status === 'busy') return toast(ctx, rateLimitNotice(result.waitMs));
 	return toast(ctx, RESUME_NOTICE);
 }
 
@@ -135,7 +153,7 @@ export function groupChessFeature(bot: Bot, env: IdleKeyboardEnv): void {
 				const duel = await anchorDuel(db, id, { ...location, messageId: sent.message_id });
 				if (duel) {
 					const screen = groupDuelScreen(duel);
-					ready = (await editBoard(ctx, sent.message_id, screen.text, screen.keyboard)) === 'edited';
+					ready = (await editBoard(ctx, sent.message_id, screen.text, screen.keyboard)).status === 'edited';
 					if (!ready) await editBoard(ctx, sent.message_id, 'دعوت شطرنج باز نشد. برای تلاش دوباره، /chess را بفرستید.');
 				}
 			}
