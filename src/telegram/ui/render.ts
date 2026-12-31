@@ -4,6 +4,7 @@
  */
 
 import { InlineKeyboard, type Context } from 'grammy';
+import { isRateLimited } from '../services/apiRateLimit.js';
 import { groupCallbackVisible, isGroup, replyInGroup } from '../services/groupInteractions.js';
 import { errorText } from '../utils/errorInfo.js';
 declare module 'grammy' {
@@ -36,7 +37,7 @@ export async function renderScreen(
 	text: string,
 	keyboard: InlineKeyboard | null = null,
 	targetMessageId?: number,
-): Promise<{ edited: boolean; unchanged?: boolean }> {
+): Promise<{ edited: boolean; unchanged?: boolean; rateLimited?: boolean }> {
 	const opts = screenOptions(keyboard ? await prepareKeyboard(ctx, keyboard) : null);
 
 	if (ctx.callbackQuery) {
@@ -59,6 +60,13 @@ export async function renderScreen(
 			// Identical content — treat as success (no spam).
 			if (desc.includes('message is not modified')) {
 				return { edited: true, unchanged: true };
+			}
+			// A rate-limited edit must not turn into a second message: that extra send is
+			// what made one 429 into two and threw out of the handler on 27 Dec 2026.
+			// Leave the screen as it is; the next tap re-renders it.
+			if (isRateLimited(err)) {
+				console.warn('[renderScreen] rate limited, keeping the current screen:', desc);
+				return { edited: false, rateLimited: true };
 			}
 			// Fall through to reply for rare cases (e.g. message too old).
 			console.warn('[renderScreen] edit failed, falling back to reply:', desc);
